@@ -70,12 +70,12 @@ GitHub 公开 Issue 评论、Twitter/X 匿名首屏直接回复及红果分集�
 
 ### 链接范围
 
-`bilibili.com` 下包含多套独立的内容模型：UGC 视频（BV / AV）、PGC 番剧（`/bangumi/play/ep{id}`、`/bangumi/play/ss{id}` 或 `ep_id` / `season_id` 参数）、动态与 opus（`/opus/{id}`、`t.bilibili.com/{id}`），以及 `b23.tv` 短链。解析前先展开短链并过滤直播入口，再按目标类型进入对应链路。
+`bilibili.com` 下包含多套独立的内容模型：UGC 视频（BV / AV）、PGC 番剧（`/bangumi/play/ep{id}`、`/bangumi/play/ss{id}` 或 `ep_id` / `season_id` 参数）、动态与 opus（`/opus/{id}`、`t.bilibili.com/{id}`），以及 `b23.tv`、`bili2233.cn` 短链。解析前先展开短链并过滤直播入口，再按目标类型进入对应链路。
 
 ```text
-b23.tv / bilibili.com / t.bilibili.com
+b23.tv / bili2233.cn / bilibili.com / t.bilibili.com
   ↓
-展开 b23 短链
+展开 B 站短链
   ↓
 过滤直播入口
   ↓
