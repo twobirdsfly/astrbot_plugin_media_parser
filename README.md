@@ -11,7 +11,7 @@
 [![License](https://img.shields.io/badge/License-AGPLv3-blue.svg)](https://www.gnu.org/licenses/agpl-3.0.html)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-blue.svg)](https://www.python.org/)
 [![AstrBot](https://img.shields.io/badge/AstrBot-Plugin-orange.svg)](https://github.com/AstrBotDevs/AstrBot)
-[![Version](https://img.shields.io/badge/Version-v1.17.4-green.svg)](https://github.com/drdon1234/astrbot_plugin_media_parser/releases)
+[![Version](https://img.shields.io/badge/Version-v1.17.5-green.svg)](https://github.com/drdon1234/astrbot_plugin_media_parser/releases)
 
 [快速开始](#quick-start) · [支持平台](#platforms) · [默认行为](#defaults) · [常用配置](#settings) · [卡片效果](#card-examples) · [高级功能](#advanced)
 
@@ -75,7 +75,7 @@ Docker 部署需留意媒体缓存目录。AstrBot 与协议端分开运行时�
 
 - **热评**　在「消息输出 → 附加内容：热评」中设置条数，填 `0` 关闭，也可排除指定平台。内容可能是评论、游戏评价、Issue 讨论或分集弹幕，实际条数取决于来源。
 - **正文配图**　在「消息输出 → 富媒体展示」中开启「正文与配图按原文顺序穿插」，并保留正文与富媒体输出。有图片位置的文章会交替发送段落和配图，生成分享卡时也沿用该顺序。
-- **图集与音频**　在同一处可将普通图集设为多图一条或逐张发送，音频可选语音或原始文件。语音转换需要 ffmpeg。
+- **图集与音频**　在同一处可将普通图集设为多图一条或逐张发送，也可关闭「单独发送抖音图集背景音乐」。音频可选语音或原始文件，语音转换需要 ffmpeg。
 
 ### 卡片与引用
 

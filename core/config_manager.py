@@ -343,6 +343,7 @@ class MediaDisplayConfig:
     audio_send_mode: str = "语音"
     image_send_mode: str = Config.IMAGE_SEND_MODE_ORIGINAL
     interleave_images: bool = True
+    send_douyin_music: bool = True
 
 
 @dataclass
@@ -825,6 +826,11 @@ class ConfigManager:
                 audio_send_mode=(
                     "文件" if str(media_display.get("audio_send_mode", "语音")).strip() == "文件"
                     else "语音"
+                ),
+                send_douyin_music=self._parse_bool(
+                    media_display.get("send_douyin_music", True),
+                    True,
+                    "message.media_display.send_douyin_music",
                 ),
                 video_cover_only=self._parse_bool(
                     media_display.get("video_cover_only", False),
@@ -1318,7 +1324,10 @@ class ConfigManager:
             parsers.append(self.bilibili_parser)
         if self._enable_douyin:
             parsers.append(
-                DouyinParser(hot_comment_count=hot_comment_counts["douyin"])
+                DouyinParser(
+                    hot_comment_count=hot_comment_counts["douyin"],
+                    send_standalone_music=self.message.media_display.send_douyin_music,
+                )
             )
         if self._enable_kuaishou:
             parsers.append(KuaishouParser())

@@ -1037,6 +1037,8 @@ class BilibiliParser(BaseVideoParser):
             分P序号，默认为1
         """
         try:
+            # 分享文本可能转义参数分隔符，数字实体中的井号也必须在拆分 URL 前还原。
+            url = re.sub(r"&(?:amp|#0*38|#x0*26);", "&", url, flags=re.IGNORECASE)
             return max(1, int(parse_qs(urlparse(url).query).get("p", ["1"])[0]))
         except (TypeError, ValueError):
             return 1

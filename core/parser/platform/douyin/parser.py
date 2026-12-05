@@ -33,8 +33,9 @@ HTTP_URL_RE = re.compile(r"https?://[^\s<>\"']+")
 class DouyinParser(BaseVideoParser):
     """抖音解析器实现。"""
 
-    def __init__(self, hot_comment_count: int = 0) -> None:
+    def __init__(self, hot_comment_count: int = 0, *, send_standalone_music: bool = True) -> None:
         super().__init__("douyin")
+        self.send_standalone_music = send_standalone_music
         try:
             self.hot_comment_count = max(0, int(hot_comment_count))
         except (TypeError, ValueError, OverflowError):
@@ -646,7 +647,7 @@ class DouyinParser(BaseVideoParser):
             "video_url_list": video_url_lists[0] if video_url_lists else [],
             "video_cover_urls": video_cover_groups,
             "image_url_lists": image_url_lists,
-            "audio_url_lists": [music_urls] if music_urls else [],
+            "audio_url_lists": [music_urls] if self.send_standalone_music and music_urls else [],
             "is_gallery": bool(image_url_lists and not video_url_lists),
             "user_agent": DOUYIN_USER_AGENT,
         }

@@ -589,6 +589,12 @@
                         "hint": "语音以聊天语音发送，格式转换可能需要 ffmpeg；文件保留原始音频。两种方式均单独发送，实际限制由聊天平台决定。",
                         "default": "语音"
                     },
+                    "send_douyin_music": {
+                        "description": "单独发送抖音图集背景音乐",
+                        "type": "bool",
+                        "hint": "关闭后跳过图集独立音频的下载和发送，仍按原方式处理图片、正文和动图配乐。",
+                        "default": true
+                    },
                     "interleave_images": {
                         "description": "正文与配图按原文顺序穿插",
                         "type": "bool",
