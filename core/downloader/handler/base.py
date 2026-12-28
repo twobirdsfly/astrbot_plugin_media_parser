@@ -134,7 +134,7 @@ async def _download_range(
         request_headers = (headers or {}).copy()
         request_headers["Range"] = f"bytes={start}-{end}"
 
-        timeout = aiohttp.ClientTimeout(total=Config.VIDEO_DOWNLOAD_TIMEOUT)
+        timeout = aiohttp.ClientTimeout(total=Config.VIDEO_DOWNLOAD_TIMEOUT, sock_read=25)
         response = await session.get(
             request_url(url),
             headers=request_headers,
@@ -278,25 +278,29 @@ async def range_download_file(
         async with semaphore:
             start = chunk_idx * chunk_size
             end = min(start + chunk_size - 1, file_size - 1)
-            data = await _download_range(
-                session,
-                url,
-                start,
-                end,
-                headers,
-                proxy,
-                chunk_idx,
-                file_size,
-            )
-            if data is None:
-                return chunk_idx, False
-
             expected_size = end - start + 1
-            if len(data) != expected_size:
+            for attempt in range(Config.DOWNLOAD_RETRY_ATTEMPTS):
+                if attempt > 0:
+                    await asyncio.sleep(Config.DOWNLOAD_RETRY_BASE_DELAY)
+                data = await _download_range(
+                    session,
+                    url,
+                    start,
+                    end,
+                    headers,
+                    proxy,
+                    chunk_idx,
+                    file_size,
+                )
+                if data is None:
+                    continue
+                if len(data) == expected_size:
+                    break
                 logger.warning(
                     f"Range分片长度异常: chunk={chunk_idx}, "
                     f"expected={expected_size}, actual={len(data)}"
                 )
+            else:
                 return chunk_idx, False
 
             try:

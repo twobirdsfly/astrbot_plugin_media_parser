@@ -1065,7 +1065,7 @@ class DouyinParser(BaseVideoParser):
                 "desc": "",
                 "timestamp": timestamp,
                 "platform": "douyin",
-                "video_urls": video_url_lists,
+                "video_urls": self._add_range_prefix_to_video_urls(video_url_lists),
                 "video_cover_urls": video_cover_urls,
                 "image_urls": image_url_lists,
                 "audio_urls": audio_url_lists,
