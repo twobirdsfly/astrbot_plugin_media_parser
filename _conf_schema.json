@@ -3,6 +3,12 @@
         "description": "触发设置",
         "type": "object",
         "items": {
+            "enabled": {
+                "description": "启用媒体解析",
+                "type": "bool",
+                "hint": "控制链接解析、引用取图、取链接与归档。可在媒体解析设置页面单独调整各群聊。",
+                "default": true
+            },
             "auto_parse": {
                 "description": "自动解析链接",
                 "type": "bool",
@@ -1477,6 +1483,12 @@
                 "default": 300
             }
         }
+    },
+    "group_settings": {
+        "description": "群聊独立设置",
+        "type": "dict",
+        "invisible": true,
+        "default": {}
     },
     "admin": {
         "description": "管理与调试",

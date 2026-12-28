@@ -1,5 +1,6 @@
 """配置管理模块，负责默认值处理、类型转换与配置兜底。"""
 
+import copy
 import json
 import math
 import os
@@ -214,6 +215,7 @@ class TriggerConfig:
     auto_parse: bool = True
     keywords: List[str] = field(default_factory=lambda: ["视频解析", "解析视频"])
     reply_trigger: bool = False
+    enabled: bool = True
 
     def has_keyword(self, text: str) -> bool:
         for kw in self.keywords:
@@ -222,6 +224,8 @@ class TriggerConfig:
         return False
 
     def should_parse(self, message_str: str) -> bool:
+        if not self.enabled:
+            return False
         if self.auto_parse:
             return True
         return self.has_keyword(message_str)
@@ -628,10 +632,24 @@ class ConfigManager:
 
     # ── 内部解析 ────────────────────────────────────────
 
-    def _parse_config(self, config: dict):
-        """解析原始 dict，填充各领域配置分组。"""
+    def with_message_settings(self, config: dict) -> "ConfigManager":
+        """生成独立的触发与消息配置，复用全局权限、下载和鉴权设置。
 
-        # --- trigger ---
+        Args:
+            config: 合并群聊选项后的触发、平台与消息配置。
+
+        Returns:
+            可在一次消息处理期间稳定使用的配置。
+        """
+        result = copy.copy(self)
+        result._parse_message_settings(config)
+        result._check_message_commands()
+        return result
+
+    def _parse_message_settings(self, config: dict) -> None:
+        """解析可以按群聊独立配置的部分。"""
+
+        # ── 解析触发 ────────────────────────────────────────
         trigger_config_valid = "trigger" not in config or isinstance(
             config.get("trigger"), dict
         )
@@ -640,11 +658,13 @@ class ConfigManager:
         else:
             logger.warning("trigger 配置存在但不是对象，已安全关闭全部解析触发")
             trigger_raw = {
+                "enabled": False,
                 "auto_parse": False,
                 "keywords": [],
                 "reply_trigger": False,
             }
         self.trigger = TriggerConfig(
+            enabled=self._parse_bool(trigger_raw.get("enabled", True), True, "trigger.enabled"),
             auto_parse=self._parse_bool(
                 trigger_raw.get("auto_parse", True),
                 True,
@@ -909,6 +929,10 @@ class ConfigManager:
         )
         if not self.parser_output.has_any_output():
             logger.warning("所有解析器输出均已关闭，插件将不会触发解析。")
+
+    def _parse_config(self, config: dict) -> None:
+        """解析原始配置，填充各领域配置分组。"""
+        self._parse_message_settings(config)
 
         # --- permissions ---
         permission_config_valid = "permissions" not in config or isinstance(
@@ -1262,8 +1286,12 @@ class ConfigManager:
             logger.warning("B站主动更新 Cookie 指令与清缓存关键词冲突，本次禁用主动更新指令")
             self.bilibili.admin_cookie_update_command = ""
 
+        self._check_message_commands()
+
+    def _check_message_commands(self) -> None:
+        """检查引用命令与管理指令是否冲突。"""
         login = self.bilibili.admin_cookie_update_command
-        reserved = {clean: "清缓存关键词"}
+        reserved = {self.admin.clean_cache_keyword: "清缓存关键词"}
         for owner, field_name, label in (
             (self.message.archive, "command", "引用链接归档命令"),
             (self.message.text_metadata, "original_keyword", "引用取原图关键词"),
@@ -1292,8 +1320,15 @@ class ConfigManager:
             return 0
         return self.message.hot_comments.count
 
-    def create_parsers(self) -> List:
-        """根据配置创建并返回解析器列表。"""
+    def create_parsers(self, shared_bilibili: Optional[BilibiliParser] = None) -> List:
+        """根据配置创建平台解析器。
+
+        Args:
+            shared_bilibili: 已有的 B 站解析器，用于复用登录状态和缓存。
+
+        Returns:
+            当前设置下启用的解析器列表。
+        """
         parsers = []
         hot_comment_counts = {
             name: self._effective_hot_comment_count(enabled, name)
@@ -1312,7 +1347,13 @@ class ConfigManager:
                     and platform + ".repo" not in self.translation.summary_exclusions and self.message.text_metadata.show_summary
                     and self.parser_output.output_for_controller(platform)[0])
 
-        if self._enable_bilibili:
+        self.bilibili_parser = None
+        if self._enable_bilibili and shared_bilibili is not None:
+            # 共享登录运行时、请求锁和缓存，热评数量与协助请求状态按解析器隔离。
+            self.bilibili_parser = copy.copy(shared_bilibili)
+            self.bilibili_parser.hot_comment_count = hot_comment_counts["bilibili"]
+            parsers.append(self.bilibili_parser)
+        elif self._enable_bilibili:
             self.bilibili_parser = BilibiliParser(
                 cookie_runtime_enabled=self.bilibili.cookie_runtime_enabled,
                 configured_cookie=self.bilibili.cookie,

@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>媒体解析设置</title>
+  <link rel="icon" type="image/png" href="./logo.png">
+  <link rel="stylesheet" href="./style.css">
+  <script src="/api/plugin/page/bridge-sdk.js"></script>
+  <script defer src="./settings.js"></script>
+</head>
+<body>
+  <div class="layout">
+    <button id="shade" aria-label="关闭群聊列表" hidden></button>
+    <aside id="sidebar" aria-label="设置范围">
+      <div class="brand"><img src="./logo.png" alt="">媒体解析<button id="close-menu" class="icon mobile" aria-label="关闭列表" data-icon="close"></button></div>
+      <button id="global" class="scope selected"><span data-icon="globe"></span>全局设置<span data-icon="right"></span></button>
+      <div class="list-heading">
+        <h2>群聊设置 <span id="count"></span></h2>
+        <button class="icon" id="add" aria-label="添加群聊" title="添加群聊" data-icon="plus"></button>
+      </div>
+      <label class="search"><span data-icon="search"></span><input type="search" id="search" placeholder="搜索群名、群号" aria-label="搜索群聊"></label>
+      <nav id="groups" aria-label="群聊列表"></nav>
+      <p id="discovery" hidden></p>
+      <button id="refresh" class="soft"><span data-icon="refresh"></span>刷新群聊</button>
+    </aside>
+    <main>
+      <div class="workspace">
+        <button id="menu" class="mobile soft" aria-expanded="false" aria-controls="sidebar"><span data-icon="menu"></span>切换群聊</button>
+        <div id="loading" role="status">正在读取媒体解析设置…</div>
+        <div id="editor" hidden>
+          <header>
+            <div class="intro">
+              <h1 id="title">全局设置</h1>
+              <p id="description"></p>
+            </div>
+            <div class="actions">
+              <button id="reset" class="soft" hidden>恢复全局</button>
+              <button id="undo" class="icon" data-icon="undo" aria-label="撤销本次修改" title="撤销本次修改" hidden></button>
+              <button id="save" class="primary"><span data-icon="save"></span><span id="save-text">保存设置</span></button>
+            </div>
+          </header>
+          <div id="tabs" aria-label="设置分类"></div>
+          <div id="panel"></div>
+          <p class="footnote"><span data-icon="info"></span><span>权限名单、下载限制、平台凭据和翻译服务由 AstrBot 的插件配置统一管理。</span></p>
+        </div>
+      </div>
+    </main>
+  </div>
+  <dialog id="add-dialog" aria-labelledby="dialog-title">
+    <form id="new-group">
+      <h2 id="dialog-title">添加群聊</h2>
+      <p>选择机器人所在的平台实例，填写群号后即可单独设置。</p>
+      <label>平台实例 ID<input id="platform" list="platform-list" required maxlength="128" placeholder="选择或输入实例 ID" pattern="[^:!]+"></label>
+      <datalist id="platform-list"></datalist>
+      <label>群号或群聊 ID<input id="group-id" required maxlength="256" placeholder="请输入群聊 ID"></label>
+      <label>群聊备注（选填）<input id="group-name" maxlength="128" placeholder="仅用于此页面显示"></label>
+      <div class="actions"><button type="button" class="soft" id="cancel-add">取消</button><button class="primary">进入设置</button></div>
+    </form>
+  </dialog>
+  <dialog id="confirm" aria-labelledby="confirm-title">
+    <form method="dialog">
+      <h2 id="confirm-title"></h2><p id="confirm-body"></p>
+      <div class="actions"><button class="soft" value="cancel" autofocus>取消</button><button id="proceed" class="primary" value="ok"></button></div>
+    </form>
+  </dialog>
+  <div id="toast" role="status" hidden></div>
+</body>
+</html>
