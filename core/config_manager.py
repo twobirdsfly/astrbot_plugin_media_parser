@@ -379,6 +379,8 @@ class TextMetadataConfig:
     render_to_image: bool = False
     render_layout: str = "分享卡"
     share_cover: bool = True
+    # 未指定时沿用原有媒体发送行为，空集合表示只发卡片。
+    card_media: Optional[set[str]] = None
     original_keyword: str = "原图"
     link_keyword: str = "链接"
     render_style: str = DEFAULT_RENDER_STYLE
@@ -904,6 +906,10 @@ class ConfigManager:
                 ),
                 render_layout=(
                     "文字卡" if text_metadata.get("render_layout") == "文字卡" else "分享卡"
+                ),
+                card_media=(
+                    _selection(text_metadata, "card_media")
+                    if text_metadata.get("card_media_mode") == "自选" else None
                 ),
                 share_cover=self._parse_bool(
                     text_metadata.get("share_cover", True), True, "message.text_metadata.share_cover"

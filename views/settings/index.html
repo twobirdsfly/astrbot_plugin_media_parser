@@ -40,10 +40,21 @@
             <button id="save" class="primary"><span id="save-text">保存设置</span></button>
           </div>
         </div>
+        <div id="follow-row" hidden>
+          <div class="label">跟随全局配置<p id="follow-hint"></p></div>
+          <button id="follow" class="switch" role="switch" aria-checked="true" aria-label="跟随全局配置"
+            aria-describedby="follow-hint" aria-controls="tabs workspace"></button>
+        </div>
         <div id="tabs" aria-label="设置分类"></div>
       </header>
       <div id="error" role="alert" hidden></div>
-      <div class="workspace">
+      <div id="following" hidden>
+        <span data-icon="globe"></span>
+        <h2 id="follow-state"></h2>
+        <p id="follow-detail"></p>
+        <button id="view-global" class="soft" data-icon="right">查看全局设置</button>
+      </div>
+      <div class="workspace" id="workspace">
         <div id="panel"></div>
         <div id="preview-home">
           <section id="preview" aria-label="消息预览">
@@ -68,7 +79,7 @@
       <p id="output-note"></p>
       <div id="formats" aria-label="正文样式"></div>
       <div id="attachments">
-        <label id="rich-option"><input type="checkbox" id="rich">发送媒体</label>
+        <label id="rich-option"><input type="checkbox" id="rich"><span id="rich-title">发送媒体</span></label>
         <div id="card-options">
           <h3>在分享卡后另发</h3>
           <div class="checks">

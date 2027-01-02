@@ -31,6 +31,7 @@ _FIELDS = (
     "message.text_metadata.render_line_spacing", "message.text_metadata.render_paragraph_spacing",
     "message.text_metadata.render_paginate", "message.text_metadata.original_keyword",
     "message.text_metadata.link_keyword", "message.archive.command", "message.packing.forward_text_length",
+    "message.text_metadata.card_media_mode", "message.text_metadata.card_media",
     "message.text_metadata.share_cover", "message.text_metadata.render_separate_sections",
     "message.media_display.video_cover_only", "message.media_display.audio_send_mode",
     "message.media_display.send_douyin_music", "message.media_display.interleave_images",
@@ -69,6 +70,7 @@ class GroupEntry(TypedDict):
     """单个群聊的显示名称和独立选项。"""
 
     name: str
+    follow: bool
     values: SettingsMap
 
 
@@ -215,12 +217,16 @@ class GroupSettings:
         name, values = data.get("name", ""), data.get("values")
         if not isinstance(name, str) or len(name) > 128 or not isinstance(values, dict):
             raise ValueError("请检查群名称和设置内容。")
+        # 既有群聊只保存差异。有差异的群继续使用独立设置，空记录默认跟随全局。
+        follow = data.get("follow", not values)
+        if not isinstance(follow, bool):
+            raise ValueError("跟随全局配置必须为开关值。")
         values = copy.deepcopy(values)
         for path, value in values.items():
             self._validate(path, value)
             if path in _COMMANDS:
                 values[path] = value.strip()
-        return GroupEntry(name=name.strip(), values=values)
+        return GroupEntry(name=name.strip(), follow=follow, values=values)
 
     def _merge(self, values: SettingsMap, base_raw: dict | None = None) -> dict:
         """多选字段按单个选项合并，避免修改一个平台时固定其他平台。"""
@@ -262,10 +268,11 @@ class GroupSettings:
         Returns:
             本次事件持有的配置与解析器。
         """
-        if key not in self.groups:
+        entry = self.groups.get(key)
+        if not entry or entry["follow"] or not entry["values"]:
             return self.default
         if key not in self._scopes:
-            scope = self._scope(self._merge(self.groups[key]["values"]))
+            scope = self._scope(self._merge(entry["values"]))
             self._scopes[key] = scope
             if self.bilibili_parser is None:
                 self.bilibili_parser = scope.config.bilibili_parser
@@ -322,7 +329,8 @@ class GroupSettings:
             raise ValueError("请填写不超过 2000 字的分享消息。")
         if data.get("revision") != self._revision:
             raise ValueError("配置已更新，请重新载入。")
-        scope = self._scope(self._merge(self._entry(data)["values"]))
+        entry = self._entry(data)
+        scope = self.default if entry["follow"] else self._scope(self._merge(entry["values"]))
         cfg = scope.config
         if not cfg.trigger.enabled:
             return {"message": "当前已暂停媒体解析。"}
@@ -369,8 +377,8 @@ class GroupSettings:
             if not isinstance(key, str) or not _valid_group(key) or not isinstance(data, dict):
                 raise ValueError("请检查平台实例、群号和设置内容。")
             entry = self._entry(data)
-            if entry["values"]:
-                if any(path in entry["values"] for path in _COMMANDS):
+            if not entry["follow"] or entry["values"]:
+                if not entry["follow"] and any(path in entry["values"] for path in _COMMANDS):
                     self._check_commands(self._merge(entry["values"]))
                 groups[key] = entry
             else:
@@ -389,7 +397,7 @@ class GroupSettings:
         if any(path in values for path in _COMMANDS):
             self._check_commands(raw)
             for entry in self.groups.values():
-                if any(path in entry["values"] for path in _COMMANDS):
+                if not entry["follow"] and any(path in entry["values"] for path in _COMMANDS):
                     self._check_commands(self._merge(entry["values"], raw))
         scope = self._scope(raw)
         changes = {path.split(".")[0]: raw[path.split(".")[0]] for path in values}

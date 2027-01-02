@@ -79,7 +79,7 @@ if _plugin_directory.parent.name in {"plugins", "reserved_plugins"}:
     "astrbot_plugin_media_parser",
     "drdon1234",
     "聚合解析平台分享内容，发送视频、音频、图片与文本",
-    "2.0.0",
+    "2.0.1",
 )
 class VideoParserPlugin(Star):
     def __init__(self, context: Context, config: "AstrBotConfig"):
@@ -449,23 +449,38 @@ class VideoParserPlugin(Star):
     def _apply_output_flags(self, metadata_list, cfg: Optional[ConfigManager] = None) -> None:
         """将每条解析结果的有效输出开关写入 metadata。"""
         cfg = cfg or self.config_manager
+        output = cfg.parser_output
+        settings = cfg.message.text_metadata
+        selected = settings.card_media or set()
         for metadata in metadata_list:
-            text_enabled, rich_enabled = (
-                cfg.parser_output.output_for_metadata(metadata)
+            text_enabled, rich_enabled = output.output_for_metadata(metadata)
+            platform = output.platform_for_metadata(metadata)
+            explicit = platform in output.card_platforms
+            render = text_enabled and (
+                explicit or (settings.render_to_image and platform not in output.plain_platforms)
+            )
+            # 平台指定的分享卡完整覆盖默认组合。自动模式保留原有封面、图集与音频行为。
+            if explicit:
+                images = platform in output.card_original_images
+                videos = platform in output.card_original_videos
+                audio = platform in output.card_audio
+            else:
+                images = "original_images" in selected
+                videos = "original_videos" in selected
+                audio = "audio" in selected
+            card = render and (
+                explicit or (settings.render_layout == "分享卡" and settings.card_media is not None)
             )
             metadata["_enable_text_metadata"] = text_enabled
             metadata["_enable_rich_media"] = rich_enabled
-            platform = cfg.parser_output.platform_for_metadata(metadata)
-            card = text_enabled and platform in cfg.parser_output.card_platforms
-            metadata["_platform_card"] = card
-            metadata["_render_to_image"] = card or (
-                text_enabled and cfg.message.text_metadata.render_to_image
-                and platform not in cfg.parser_output.plain_platforms
+            metadata["_render_to_image"] = render
+            metadata["_custom_card"] = card
+            metadata["_send_original_images"] = card and rich_enabled and images
+            metadata["_send_original_videos"] = card and rich_enabled and videos
+            metadata["_send_card_audio"] = card and rich_enabled and audio and (
+                platform != "douyin" or cfg.message.media_display.send_douyin_music
             )
-            metadata["_send_original_images"] = card and platform in cfg.parser_output.card_original_images
-            metadata["_text_metadata_fields"] = (
-                cfg.message.text_metadata.visibility()
-            )
+            metadata["_text_metadata_fields"] = settings.visibility()
 
     @staticmethod
     def _event_context(event: AstrMessageEvent) -> Dict[str, Any]:
@@ -660,7 +675,7 @@ class VideoParserPlugin(Star):
     ) -> Optional[bool]:
         """绘制成功后替换节点，返回是否登记文件，无可绘制内容时返回空值。"""
         settings = cfg.message.text_metadata
-        if metadata.get("_platform_card"):
+        if metadata.get("_custom_card"):
             settings = replace(settings, render_to_image=True, render_layout="分享卡")
         appid = metadata.get("steam_developer_appid")
         if (appid and settings.render_layout == "分享卡" and not metadata.get("author_avatar_url")
@@ -714,7 +729,7 @@ class VideoParserPlugin(Star):
                 sender.page_tokens[page.file] = token
 
         remaining = [node for node in link["link_nodes"] if id(node) not in content.consumed]
-        if metadata.get("_platform_card"):
+        if metadata.get("_custom_card"):
             # 配图可能已经嵌入正文，按原始索引重新组装，不能重复追加剩余图集。
             images = link["image_nodes"]
             image_ids = {id(node) for node in images.values()}
@@ -773,7 +788,7 @@ class VideoParserPlugin(Star):
             metadata = metadata_list[idx] if metadata_list else {}
             comments.update(comment_node_blocks(link_meta, metadata))
             share = (
-                metadata.get("_platform_card")
+                metadata.get("_custom_card")
                 or getattr(cfg.message.text_metadata, "render_layout", "文字卡") == "分享卡"
             )
             if (metadata and not metadata.get("error") and metadata.get("_enable_text_metadata", True)
@@ -789,7 +804,7 @@ class VideoParserPlugin(Star):
                             continue
                 except (ImportError, OSError, RuntimeError, ValueError, asyncio.TimeoutError) as exc:
                     self.logger.warning(f"图文渲染失败，使用文字版式：{exc}")
-                if metadata.get("_platform_card") and not metadata.get("_send_original_images"):
+                if metadata.get("_custom_card") and not metadata.get("_send_original_images"):
                     # 即使卡片渲染失败，也不将未选中的原图单独发送。
                     image_ids = {id(node) for node in link_meta["image_nodes"].values()}
                     nodes = link_meta["link_nodes"]
@@ -1017,7 +1032,7 @@ class VideoParserPlugin(Star):
         sender = self.message_sender
         prefer_local_images = bool(cfg.download.shared_image_dir and event.get_platform_name() == "aiocqhttp")
         settings = cfg.message.text_metadata
-        has_cards = any(item.get("_platform_card") for item in metadata_list)
+        has_cards = any(item.get("_custom_card") for item in metadata_list)
         if (not zip_requested and (has_cards or getattr(settings, "render_to_image", False))
                 and (getattr(settings, "original_keyword", "") or
                      ((has_cards or settings.render_layout == "分享卡") and settings.link_keyword)) and cfg.download.cache_dir):
@@ -1058,13 +1073,12 @@ class VideoParserPlugin(Star):
                     ):
                         return metadata
                     try:
-                        card = metadata.get("_platform_card")
+                        card = metadata.get("_custom_card")
                         if card:
                             # 仅卡片仍使用封面和正文配图，无须下载未勾选的视频、音频或独立截图。
-                            platform = cfg.parser_output.platform_for_metadata(metadata)
-                            if platform not in cfg.parser_output.card_original_videos:
+                            if not metadata.get("_send_original_videos"):
                                 metadata["video_urls"] = []
-                            if platform not in cfg.parser_output.card_audio:
+                            if not metadata.get("_send_card_audio"):
                                 metadata["audio_urls"] = []
                         return await self.download_manager.process_metadata(
                             session,
@@ -1651,8 +1665,10 @@ class VideoParserPlugin(Star):
                     for metadata in metadata_list:
                         metadata["_enable_text_metadata"] = True
                         metadata["_enable_rich_media"] = True
-                        metadata["_platform_card"] = False
+                        metadata["_custom_card"] = False
                         metadata["_send_original_images"] = False
+                        metadata["_send_original_videos"] = False
+                        metadata["_send_card_audio"] = False
                         metadata["_text_metadata_fields"] = {
                             "title": True,
                             "author": True,

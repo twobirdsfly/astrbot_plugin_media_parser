@@ -68,6 +68,7 @@ function confirmChange(title, body, action, details) {
 let model;
 let active = "";
 let draft = {};
+let follow = false;
 let section = 0;
 let saving = false;
 let directory = {};
@@ -75,12 +76,18 @@ let platformFilter = "";
 const manual = new Map();
 const separator = ":GroupMessage:";
 const initial = () => active ? model.groups[active]?.values ?? {} : {};
-const value = key => Object.hasOwn(draft, key) ? draft[key] : model.values[key];
+const followsGlobal = key => Boolean(key && (model.groups[key]?.follow ?? !model.groups[key]));
+const followChanged = () => follow !== followsGlobal(active);
+function resetDraft() {
+  draft = {...initial()};
+  follow = followsGlobal(active);
+}
+const value = key => !follow && Object.hasOwn(draft, key) ? draft[key] : model.values[key];
 const equal = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const custom = key => Boolean(active && Object.hasOwn(draft, key));
 function dirty() {
   const old = initial();
-  return Object.keys(draft).length !== Object.keys(old).length ||
+  return followChanged() || Object.keys(draft).length !== Object.keys(old).length ||
     Object.keys(draft).some(key => !equal(draft[key], old[key]));
 }
 const platformNames = () => {
@@ -97,6 +104,9 @@ const hot = "message.hot_comments.";
 const modeKeys = id => ["text_platforms", "media_platforms", "video_without_text"]
   .filter(key => model.fields["parsers." + key].options.includes(id)).map(key => "parsers." + key + "." + id);
 const attachments = {card_original_images:"原图", card_original_videos:"原视频", card_audio:"音频"};
+const cardMode = meta + "card_media_mode";
+const cardMedia = meta + "card_media.";
+const cardKeys = () => [cardMode, ...model.fields[meta + "card_media"].options.map(k => cardMedia + k)];
 const extraKeys = id => ["card_platforms", "plain_platforms", ...Object.keys(attachments)]
   .filter(key => model.fields["parsers." + key].options.includes(id));
 const outputKeys = id => [...modeKeys(id), ...extraKeys(id).map(k => "parsers." + k + "." + id)];
@@ -116,26 +126,50 @@ let platformCategory = "";
 
 let testVersion = 0;
 
-// 将同一平台的三个原生多选项作为一个输出方式展示。
+// 平台输出和分享卡的默认媒体组合分别作为一个完整选项保存、核对和恢复。
 function units(keys) {
-  return [...new Set(keys.map(key => key.startsWith("parsers.") ? "mode." + key.split(".").pop() : key))];
+  return [...new Set(keys.map(key => {
+    if (key.startsWith("parsers.")) return "mode." + key.split(".").pop();
+    return key.startsWith(cardMedia) ? cardMode : key;
+  }))];
 }
 function unitKeys(key) {
+  if (key === cardMode) return cardKeys();
   return key.startsWith("mode.") ? outputKeys(key.slice(5)) : [key];
 }
 function describe(key, get) {
+  if (key === cardMode) {
+    if (get(cardMode) !== "自选") return "自动";
+    const selected = Object.entries(attachments).filter(([k]) => get(cardMedia + k.slice(5)));
+    return selected.map(([, label]) => label).join("、") || "仅分享卡";
+  }
   return key.startsWith("mode.") ? outputLabel(key.slice(5), get) : display(key, get(key));
 }
 function actions() {
-  const count = units(changed()).length;
+  const count = units(changed()).length + Number(followChanged());
   $("save").disabled = saving || !count || (active ? model.groupError : !model.globalWritable);
   $("save-text").textContent = saving ? "保存中…" : "保存设置" + (count ? " (" + count + ")" : "");
   $("undo").hidden = !count || saving;
-  $("copy").hidden = !active || count > 0 || !Object.keys(draft).length || model.groupError;
+  $("copy").hidden = !active || follow || count > 0 || !Object.keys(draft).length || model.groupError;
   $("description").textContent = active
-    ? splitKey(active).join(" · ") + "　" + (Object.keys(draft).length ? units(Object.keys(draft)).length + " 项独立设置" : "全部跟随全局")
+    ? splitKey(active).join(" · ") + (follow ? "" : "　" + units(Object.keys(draft)).length + " 项独立设置")
     : "适用于私聊和所有群聊，群聊单独设置的选项优先。";
-  preview();
+  $("save").hidden = follow && !count;
+  if (!follow) preview();
+}
+function renderScope() {
+  $("editor").classList.toggle("group", !!active);
+  $("follow-row").hidden = !active;
+  $("follow").setAttribute("aria-checked", String(follow));
+  $("follow-hint").textContent = follow ? "关闭后可为本群单独设置。" : "未单独修改的选项仍跟随全局。";
+  $("tabs").hidden = $("workspace").hidden = $("show-preview").hidden = follow;
+  $("following").hidden = !follow;
+  if (!follow) return;
+  const count = units(Object.keys(draft)).length;
+  $("follow-state").textContent = dirty() ? "保存后将跟随全局配置" : "本群使用全局配置";
+  $("follow-detail").textContent = count
+    ? "本群的 " + count + " 项独立设置已保留，关闭跟随后可重新使用。"
+    : "全局配置更新后，本群会自动应用新的设置。";
 }
 function setValue(key, next) {
   if (!Object.hasOwn(initial(), key) && equal(next, model.values[key])) delete draft[key];
@@ -160,15 +194,28 @@ function outputFormat(id, get = value) {
   if (get("parsers.plain_platforms." + id)) return "plain";
   return "default";
 }
+// 平台显式选择分享卡时使用本站组合，跟随样式时才读取群聊或全局组合。
+function cardSelection(id, get = value) {
+  const format = outputFormat(id, get);
+  if (format !== "card" && !(format === "default" && get(meta + "render_to_image") &&
+      get(meta + "render_layout") === "分享卡" && get(cardMode) === "自选")) return null;
+  const mode = modeIndex(id, get);
+  return extraKeys(id).filter(key => {
+    if (mode === 1 || !Object.hasOwn(attachments, key)) return false;
+    if (mode === 4 && key === "card_original_videos") return false;
+    if (id === "douyin" && key === "card_audio" && !get(media + "send_douyin_music")) return false;
+    return format === "card" ? get("parsers." + key + "." + id) : get(cardMedia + key.slice(5));
+  });
+}
 function outputLabel(id, get = value) {
   const format = outputFormat(id, get);
   const mode = modeIndex(id, get);
-  if (format === "card") {
-    const extras = Object.keys(attachments)
-      .filter(k => mode !== 1 && !(mode === 4 && k === "card_original_videos") && get("parsers." + k + "." + id))
-      .map(k => attachments[k]);
+  const selected = cardSelection(id, get);
+  if (selected) {
+    const extras = selected.map(key => attachments[key]);
     const summary = extras.length ? "分享卡 + " + extras.join("、") : mode === 1 ? "分享卡（无配图）" : "仅分享卡";
-    return mode === 4 ? "视频直发，帖子" + summary : summary;
+    const label = mode === 4 ? "视频直发，帖子" + summary : summary;
+    return format === "default" ? "默认 · " + label : label;
   }
   if (format === "plain") return mode === 4 ? "视频直发，帖子文字与媒体" : mode === 1 ? "仅普通文字" : "普通文字 + 媒体";
   if (format === "default" && get(meta + "render_to_image")) {
@@ -223,7 +270,7 @@ function editOutput(ids) {
   function selection(item) {
     const format = $("output-form").elements.format.value;
     const card = format === "card";
-    const rich = card || $("rich").checked;
+    const rich = $("rich").checked;
     const direct = rich && $("direct").checked && modeKeys(item).length === 3;
     const next = format === "off" ? 0 : format === "media" ? 2 : !rich ? 1 : direct ? 4 : 3;
     const extras = Object.keys(attachments).filter(k => card && $(k).checked && !(direct && k === "card_original_videos"));
@@ -233,11 +280,12 @@ function editOutput(ids) {
     const format = $("output-form").elements.format.value;
     const card = format === "card";
     $("attachments").hidden = ["off", "media"].includes(format);
-    $("rich-option").hidden = card;
-    $("card-options").hidden = !card;
-    $("direct-option").hidden = !canUse("video_without_text") || (!card && !$("rich").checked);
+    const share = card || (format === "default" && inherited === "分享卡");
+    $("rich-title").textContent = share ? "允许卡内配图和附加媒体" : "发送媒体";
+    $("card-options").hidden = !card || !$("rich").checked;
+    $("direct-option").hidden = !canUse("video_without_text") || !$("rich").checked;
     $("card_original_videos").disabled = $("direct").checked;
-    if ($("direct").checked) $("card_original_videos").checked = false;
+
     $("card-hint").textContent = (value(meta + "share_cover") ? "封面与图集会放进卡内。" : "消息样式中已关闭卡内封面与图集。") +
       ($("direct").checked ? "视频帖仅发媒体。" : "不勾选时只发卡片。") + ($("card_original_videos").checked && !$("direct").checked ? "原视频仍受下载限制。" : "") +
       (ids.includes("douyin") && $("card_audio").checked && !value(media + "send_douyin_music") ? "请在发送行为里开启抖音配乐。" : "");
@@ -247,10 +295,17 @@ function editOutput(ids) {
     }))];
     $("composition").textContent = summaries.join(" / ");
   }
-  $("output-form").onchange = update;
+  const original = selection(id);
+  $("output-form").onchange = event => {
+    if (event.target.name === "format" && event.target.value === "card") $("rich").checked = true;
+    update();
+  };
   $("output-form").onsubmit = event => {
     event.preventDefault();
-    for (const item of ids) changeMode(selection(item));
+    for (const item of ids) {
+      const next = selection(item);
+      if (batch || !equal(original, next)) changeMode(next);
+    }
     dialog.close();
     choosePlatform(id);
     renderPanel("mode-" + id);
@@ -302,19 +357,28 @@ function platforms() {
     platformCategory = key;
     draw();
   });
-  const batch = select([["", "批量设置"], ["compose", "自定义组合…"], ...modes.slice(0, 4).map(([title], i) => [i, title]),
+  const presets = value(meta + "render_to_image")
+    ? ["关闭", "跟随样式（无媒体）", "仅媒体", "跟随样式（允许媒体）"]
+    : modes.slice(0, 4).map(([title]) => title);
+  const batch = select([["", "批量设置"], ["compose", "自定义组合…"], ...presets.map((title, i) => [i, title]),
     ...(active ? [["follow", "跟随全局"]] : [])], "", "批量设置输出", async mode => {
     batch.value = "";
     if (!mode || !visible.length) return;
     const ids = [...visible];
     if (mode === "compose") return editOutput(ids);
-    const title = mode === "follow" ? "跟随全局" : modes[mode][0];
+    const title = mode === "follow" ? "跟随全局" : presets[mode];
+    const changes = ids.map(id => mode === "follow" ? null : outputValues(id, Number(mode), "default"));
+    const results = new Set(ids.map((id, i) => outputLabel(id, key => {
+      if (!key.startsWith("parsers.")) return value(key);
+      return changes[i]?.[key] ?? model.values[key];
+    })));
+    const summary = results.size === 1 && results.has(title) ? "" : "预计输出为" + [...results].join(" / ") + "。";
     if (!await confirmChange("修改 " + ids.length + " 个平台的输出？",
-      "当前筛选结果将统一设为「" + title + "」，热评设置保持不变。保存后生效。", "应用到草稿")) return;
-    for (const id of ids) {
-      if (mode === "follow") outputKeys(id).forEach(key => delete draft[key]);
-      else changeMode(outputValues(id, Number(mode), "default"));
-    }
+      "当前筛选结果将统一设为「" + title + "」。" + summary + "热评设置保持不变。保存后生效。", "应用到草稿")) return;
+    ids.forEach((id, i) => {
+      if (changes[i]) changeMode(changes[i]);
+      else outputKeys(id).forEach(key => delete draft[key]);
+    });
     clearVerdict();
     renderPanel();
   });
@@ -410,6 +474,56 @@ function basic() {
   field(cmds, meta + "link_keyword", "引用分享卡，取回正文中的链接。");
   field(cmds, "message.archive.command", "引用原始分享消息，打包下载媒体。归档使用全局大小限制。");
 }
+function cardMediaField(box) {
+  const keys = cardKeys();
+  const override = value(cardMode) === "自选";
+  const row = el("div", "row stack");
+  const title = model.fields[cardMode].description;
+  const text = el("div", "label", title);
+  const right = el("div", "right");
+  function apply(mode, key, checked) {
+    if (mode === "自动") {
+      // 切回自动时，撤销尚未保存的勾选，保留上次保存的组合。
+      for (const path of keys.slice(1)) {
+        if (Object.hasOwn(initial(), path)) draft[path] = initial()[path];
+        else delete draft[path];
+      }
+      setValue(cardMode, mode);
+    } else {
+      const next = {[cardMode]:mode};
+      for (const path of keys.slice(1)) next[path] = path === key ? checked : value(path);
+      changeMode(next);
+    }
+    renderPanel(key || cardMode);
+  }
+  const control = select(model.fields[cardMode].options.map(name => [name, name]), value(cardMode), title, mode => apply(mode));
+  control.dataset.key = cardMode;
+  right.append(resetField(keys), control);
+  row.append(text, right);
+  if (override) {
+    const choices = el("div", "checks");
+    const field = model.fields[meta + "card_media"];
+    field.options.forEach((option, idx) => {
+      const key = cardMedia + option;
+      const label = el("label");
+      const check = el("input");
+      check.type = "checkbox";
+      check.dataset.key = key;
+      check.checked = value(key);
+      check.onchange = () => apply("自选", key, check.checked);
+      label.append(check, field.labels[idx]);
+      choices.append(label);
+    });
+    row.append(choices);
+    let hint = "留空只发分享卡。原图包括仓库 README 截图。";
+    if (value(cardMedia + "original_videos")) hint += "原视频优先于仅发封面，仍受大小和时长限制。";
+    if (value(cardMedia + "audio") && !value(media + "send_douyin_music")) hint += "抖音图集配乐已关闭。";
+    row.append(el("p", "", hint));
+  } else {
+    row.append(el("p", "", "沿用发送行为，已嵌入卡内的配图不重复发送。选「自选」可指定原图、原视频或音频。"));
+  }
+  box.append(row);
+}
 function appearance() {
   const box = card("文本内容", "text");
   field(box, meta + "fields", model.limits.summary ? "仅符合全局总结条件的内容会生成 AI 总结。" : "全局未选择总结类型，勾选 AI 总结也不会调用模型。");
@@ -417,11 +531,12 @@ function appearance() {
   const style = card("卡片样式", "image");
   field(style, meta + "render_to_image", "关闭时直接发送文字。", "将文字渲染为图片");
   const hasCards = Object.keys(platformNames()).some(id => outputFormat(id) === "card");
-  if (hasCards) style.append(el("p", "", "单独指定分享卡的平台始终使用分享卡。主题和排版对这些平台也生效。"));
+  if (hasCards) style.append(el("p", "", "已单独指定分享卡的平台使用各自的附加媒体组合。主题和排版对这些平台也生效。"));
   if (value(meta + "render_to_image") || hasCards) {
     if (value(meta + "render_to_image")) field(style, meta + "render_layout");
     field(style, meta + "render_style");
     if (hasCards || value(meta + "render_layout") === "分享卡") field(style, meta + "share_cover");
+    if (value(meta + "render_to_image") && value(meta + "render_layout") === "分享卡") cardMediaField(style);
     field(style, meta + "render_separate_sections");
     for (const opt of ["render_font_family", "render_font_size", "render_line_spacing", "render_paragraph_spacing"]) field(style, meta + opt);
   }
@@ -429,7 +544,9 @@ function appearance() {
 }
 function delivery() {
   const box = card("媒体发送", "image");
-  for (const key of ["image_send_mode", "audio_send_mode", "interleave_images", "video_cover_only", "send_douyin_music"]) field(box, media + key);
+  for (const key of ["image_send_mode", "audio_send_mode", "interleave_images"]) field(box, media + key);
+  field(box, media + "video_cover_only", "分享卡自选媒体时，是否另发原视频由分享卡设置决定。");
+  field(box, media + "send_douyin_music", "分享卡自选媒体时，还需勾选「音频」。");
   const group = card("消息聚合", "send");
   field(group, pack + "mode", "归档不受聚合方式影响。");
   if (value(pack + "mode") === "按条件聚合") {
@@ -447,7 +564,7 @@ function groupName(key) {
 function renderList() {
   const filter = $("search").value.trim().toLowerCase();
   const list = $("groups");
-  const keys = allGroups().filter(key => !$("custom-only").checked || model.groups[key]);
+  const keys = allGroups().filter(key => !$("custom-only").checked || !followsGlobal(key));
   $("global").classList.toggle("selected", !active);
   list.replaceChildren();
   for (const key of keys) {
@@ -462,7 +579,7 @@ function renderList() {
     const avatar = el("span", "avatar t" + tint, groupName(key) ? Array.from(name)[0] : "#");
     avatar.setAttribute("aria-hidden", "true");
     row.append(avatar, label);
-    if (model.groups[key]) {
+    if (!followsGlobal(key)) {
       const mark = el("span", "mark");
       mark.title = "已单独设置";
       mark.setAttribute("aria-label", mark.title);
@@ -498,7 +615,7 @@ async function switchTo(key, name) {
   if (active !== key) {
     $("test-message").value = "";
     active = key;
-    draft = {...initial()};
+    resetDraft();
     section = 0;
     platformFilter = "";
     platformCategory = "";
@@ -688,11 +805,12 @@ function comparison(keys, saved = false) {
   const list = el("div", "comparisons");
   for (const key of units(keys)) {
     const row = el("div", "comparison");
-    const before = describe(key, k => saved && Object.hasOwn(initial(), k) ? initial()[k] : model.values[k]);
+    const before = describe(key, k => saved && !followsGlobal(active) && Object.hasOwn(initial(), k) ? initial()[k] : model.values[k]);
     const after = describe(key, value);
     const text = el("div", "", labelOf(key));
     const detail = el("p", "", before + " → " + after);
-    if (active && !unitKeys(key).some(custom)) detail.append("（跟随全局）");
+    if (follow && unitKeys(key).some(custom)) detail.append("（暂停使用）");
+    else if (active && !unitKeys(key).some(custom)) detail.append("（跟随全局）");
     else if (active && after === describe(key, k => model.values[k])) detail.append("（固定此值）");
     text.append(detail);
     row.append(text);
@@ -709,7 +827,10 @@ function differences() {
   if (keys.length) {
     box.append(comparison(keys));
     if (active) box.append(button("整群恢复全局", "soft", async () => {
-      if (await confirmChange("清除本群独立设置？", "保存后，本群所有设置都将跟随全局。", "恢复全局")) restore(keys);
+      if (await confirmChange("清除本群独立设置？", "保存后会删除本群的独立设置。若要保留，请直接打开上方的跟随开关。", "清除并跟随")) {
+        follow = true;
+        restore(keys);
+      }
     }, "undo"));
   } else box.append(el("p", "empty", active ? "当前全部跟随全局。" : "暂无修改。"));
   if (active && changed().length) {
@@ -718,7 +839,13 @@ function differences() {
 }
 const tabs = [["平台输出", platforms], ["触发与命令", basic], ["消息样式", appearance], ["发送行为", delivery], ["差异", differences]];
 function renderPanel(focusKey) {
+  renderScope();
   $("tabs").replaceChildren();
+  $("panel").replaceChildren();
+  if (follow) {
+    actions();
+    return;
+  }
   tabs.forEach(([name, fn], idx) => {
     const tab = button(name, idx === section ? "active" : "", () => {
       section = idx;
@@ -729,7 +856,6 @@ function renderPanel(focusKey) {
     tab.setAttribute("aria-pressed", String(idx === section));
     $("tabs").append(tab);
   });
-  $("panel").replaceChildren();
   tabs[section][1]();
   actions();
   if (focusKey) $("panel").querySelector('[data-key="' + focusKey + '"]')?.focus({preventScroll: true});
@@ -784,8 +910,9 @@ function preview() {
   const text = modes[mode][1] && !(video && mode === 4);
   const rich = modes[mode][2] && type !== "text";
   const format = outputFormat(id);
-  const card = text && format === "card";
-  const attach = key => !card || value("parsers.card_" + key + "." + id);
+  const selected = cardSelection(id);
+  const card = text && selected !== null;
+  const attach = key => !card || selected.includes("card_" + key);
   const cover = video && !card && value(media + "video_cover_only");
   const rendered = card || (text && format !== "plain" && value(meta + "render_to_image"));
   const share = card || (rendered && value(meta + "render_layout") === "分享卡");
@@ -841,7 +968,7 @@ function preview() {
     } else {
       const picture = el("div", "scene");
       if (video && !cover) picture.append(icon("play"), el("span", "", "01:24"));
-      if (share && value(meta + "share_cover") && !video && node.isConnected) node.append(picture);
+      if (share && value(meta + "share_cover") && (!video || cover) && node.isConnected) node.append(picture);
       else {
         if (share && video && !cover && value(meta + "share_cover") && node.isConnected) node.append(el("div", "scene"));
         example.append(picture);
@@ -871,7 +998,7 @@ function preview() {
   if (cover && rich) notes.push("仅发视频封面");
   if (comments) notes.push("最多 " + comments + " 条热评");
   if (type === "post" && rich && id === "douyin" && attach("audio") && value(media + "send_douyin_music")) notes.push("有独立配乐时附送" + value(media + "audio_send_mode"));
-  if (type === "post" && rich && attach("original_images")) notes.push(value(media + "image_send_mode"));
+  if (type === "post" && rich && attach("original_images") && (card || !share || !value(meta + "share_cover"))) notes.push(value(media + "image_send_mode"));
   if (mode === 4) notes.push(video ? "视频省略文本" : "帖子保留正文");
   if (value(pack + "mode") !== "不聚合") notes.push(value(pack + "mode"));
   if (notes.length) example.append(el("p", "notes", notes.join(" · ")));
@@ -982,8 +1109,10 @@ function batchEditor() {
         if (Object.hasOwn(values, path) && !equal(values[path], draft[path])) replaced.push(path);
         values[path] = draft[path];
       }
-      review.append(el("p", "comparison", fullName(key) + " · " + splitKey(key).join(" / ") + "　覆盖 " + units(replaced).length + " 项已有设置"));
-      groups[key] = {name: groupName(key), values};
+      const activation = followsGlobal(key) ? (model.groups[key] ? "关闭跟随并恢复已保留的设置，" : "关闭跟随，") : "";
+      review.append(el("p", "comparison", fullName(key) + " · " + splitKey(key).join(" / ") + "　" +
+        activation + "覆盖 " + units(replaced).length + " 项已有设置"));
+      groups[key] = {name: groupName(key), follow:false, values};
     }
     for (const key of units([...fields])) review.append(el("p", "", labelOf(key) + " · " + describe(key, value)));
     if (!await confirmChange("保存到 " + selected.size + " 个群聊？", "将复制以下 " + units([...fields]).length + " 项，保存后各群可独立调整。", "确认应用", review)) return;
@@ -1001,7 +1130,7 @@ function showError(message) {
   if (message) {
     box.append(button("重新载入", "quiet", async () => {
       if (!dirty() || await confirmChange("放弃当前修改？", "重新读取已保存的设置。", "重新载入")) {
-        draft = {...initial()};
+        resetDraft();
         location.reload();
       }
     }));
@@ -1018,7 +1147,7 @@ async function persist(payload) {
     if (data.error) return showError(data.error);
     if (!data.revision || !data.values) throw new Error();
     model = data;
-    draft = {...initial()};
+    resetDraft();
     showError("");
     clearVerdict();
     render();
@@ -1042,12 +1171,17 @@ $("save").onclick = async () => {
     }
     if (key.startsWith("message.opening.") && typeof val === "string" && !val.trim()) return notify("请填写开场语内容。", true);
   }
-  const changes = changed();
+  const changes = followChanged() ? [...Object.keys(initial()), ...Object.keys(draft)] : changed();
   const title = active ? "保存「" + fullName(active) + "」的修改？" : "更新全局设置？";
-  const body = active ? splitKey(active).join(" · ") + "，仅修改本群。" :
+  let body = active ? splitKey(active).join(" · ") + "，仅修改本群。" :
     "将更新私聊和跟随全局的群聊。独立设置的值保持不变。";
+  if (followChanged()) {
+    if (!follow) body += "关闭跟随，启用本群独立设置。未修改的选项继续使用全局值。";
+    else if (Object.keys(draft).length) body += "开启跟随，保留本群的独立设置。";
+    else body += changes.length ? "清除独立设置，跟随全局配置。" : "本群将跟随全局配置。";
+  }
   if (!await confirmChange(title, body, "确认保存", comparison(changes, true))) return;
-  await persist(active ? {groups:{[active]:{name:groupName(active), values:draft}}} : {values:draft});
+  await persist(active ? {groups:{[active]:{name:groupName(active), follow, values:draft}}} : {values:draft});
 };
 $("copy").onclick = batchEditor;
 $("custom-only").onchange = renderList;
@@ -1066,7 +1200,7 @@ $("check").onclick = async () => {
   const version = ++testVersion;
   $("check").disabled = true;
   try {
-    const data = await bridge.apiPost("check", {text, key:active, values:draft, revision:model.revision});
+    const data = await bridge.apiPost("check", {text, follow, values:draft, revision:model.revision});
     if (version !== testVersion) return;
     const hits = (data.platforms || []).filter(id => Object.hasOwn(platformNames(), id));
     const names = hits.map(id => platformNames()[id] + "（" + outputLabel(id) + "）");
@@ -1101,7 +1235,22 @@ function setup() {
   if (model.groupError) showError("群聊文件读取异常，已停止写入。请检查插件日志。");
   else if (!model.globalWritable) showError("请在原生插件配置中修改全局设置。");
 }
-$("undo").onclick = () => { draft = {...initial()}; clearVerdict(); renderPanel(); };
+$("undo").onclick = () => { resetDraft(); clearVerdict(); renderPanel(); };
+$("view-global").onclick = () => switchTo("");
+$("follow").onclick = async () => {
+  if (!active || saving) return;
+  if (!follow && changed().length) {
+    if (!await confirmChange("放弃未保存的独立设置？", "开启跟随后只保留本群上次保存的设置。", "放弃并跟随")) return;
+    draft = {...initial()};
+  }
+  follow = !follow;
+  section = 0;
+  platformFilter = "";
+  platformCategory = "";
+  clearVerdict();
+  renderPanel();
+  window.scrollTo(0, 0);
+};
 $("global").onclick = () => switchTo("");
 $("search").oninput = renderList;
 $("refresh").onclick = async () => {

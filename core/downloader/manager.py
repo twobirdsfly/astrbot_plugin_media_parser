@@ -583,7 +583,7 @@ class DownloadManager:
     ) -> None:
         """将 README 截图插入图片区，保持后续音频的文件索引一致。"""
         # README 截图是独立图片，不属于卡片内的配图。
-        if metadata.get("_platform_card") and not metadata.get("_send_original_images"):
+        if metadata.get("_custom_card") and not metadata.get("_send_original_images"):
             return
         readme_url = metadata.get("readme_url")
         if not readme_url or metadata.get("_enable_rich_media") is False:

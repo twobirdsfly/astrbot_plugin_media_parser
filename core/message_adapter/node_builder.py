@@ -928,7 +928,7 @@ def build_all_nodes(
                     temp_files.append(file_path)
 
         # 仅分享卡且隐藏全部文字时，封面仍需在绘制阶段获取。
-        if link_nodes or (metadata.get("_platform_card") and metadata.get("video_cover_urls")):
+        if link_nodes or (metadata.get("_custom_card") and metadata.get("video_cover_urls")):
             all_link_nodes.append(link_nodes)
             link_metadata.append(
                 LinkBuildMeta(

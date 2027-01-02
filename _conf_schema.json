@@ -763,11 +763,35 @@
                     "share_cover": {
                         "description": "分享卡显示封面与图集",
                         "type": "bool",
-                        "hint": "在分享卡内展示视频封面和图集。随视频展示的封面仅作预览；选择「视频仅发送封面」时可引用取回封面。关闭后，独立图集按「图片发送方式」另发。正文插图保留在原文位置，仓库 README 截图始终独立输出。",
+                        "hint": "在分享卡内展示视频封面和图集。随视频展示的封面仅作预览；选择「视频仅发送封面」时可引用取回封面。正文插图保留在原文位置。独立图集和仓库 README 截图是否另发，取决于分享卡输出设置。",
                         "default": true,
                         "condition": {
                             "render_to_image": true,
                             "render_layout": "分享卡"
+                        }
+                    },
+                    "card_media_mode": {
+                        "description": "分享卡后另发媒体",
+                        "type": "string",
+                        "options": ["自动", "自选"],
+                        "default": "自动",
+                        "hint": "自动沿用现有发送行为。自选时只另发下面勾选的媒体。仅作用于跟随消息样式、同时开启文本和富媒体的平台。平台单独指定的样式优先。",
+                        "condition": {
+                            "render_to_image": true,
+                            "render_layout": "分享卡"
+                        }
+                    },
+                    "card_media": {
+                        "description": "分享卡后另发的内容",
+                        "type": "list",
+                        "options": ["original_images", "original_videos", "audio"],
+                        "labels": ["原图", "原视频", "音频"],
+                        "default": [],
+                        "hint": "留空只发分享卡。原图包含可用的仓库 README 截图。原视频优先于仅发封面，仍遵守大小和时长限制。抖音配乐仍需开启单独发送配乐。",
+                        "condition": {
+                            "render_to_image": true,
+                            "render_layout": "分享卡",
+                            "card_media_mode": "自选"
                         }
                     },
                     "original_keyword": {
@@ -868,7 +892,7 @@
                     "video_cover_only": {
                         "description": "视频仅发送封面",
                         "type": "bool",
-                        "hint": "开启后不发送视频节点；每个视频会改为发送封面图片。解析结果有封面时直接使用封面，否则通过本地流式中继尝试截取视频第一帧；需要可用缓存目录和 ffmpeg，输入受下载大小硬限制。",
+                        "hint": "开启后用封面图片替代视频。分享卡自选媒体时，是否另发原视频由分享卡设置决定。没有封面时会尝试截取视频第一帧，需要可用缓存目录和 ffmpeg，输入受下载大小硬限制。",
                         "default": false
                     },
                     "audio_send_mode": {
