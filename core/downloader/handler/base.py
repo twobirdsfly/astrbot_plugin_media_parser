@@ -21,7 +21,7 @@ from ..budget import (
     create_byte_budget,
     resolve_max_bytes,
 )
-from ..fileio import run_blocking
+from ..fileio import gather_cancel_on_error, run_blocking
 from ..utils import extract_size_from_headers, request_url
 from ..validator import validate_media_response
 
@@ -128,55 +128,53 @@ async def _download_range(
     proxy: str = None,
     chunk_index: int = 0,
     total_size: Optional[int] = None,
-) -> Optional[bytes]:
-    """下载指定字节范围的数据，失败返回 None。"""
-    try:
-        request_headers = (headers or {}).copy()
-        request_headers["Range"] = f"bytes={start}-{end}"
+) -> bytes:
+    """请求单个分片，保留网络异常供调用方判定是否重试。"""
+    request_headers = (headers or {}).copy()
+    request_headers["Range"] = f"bytes={start}-{end}"
+    timeout = aiohttp.ClientTimeout(
+        total=Config.VIDEO_DOWNLOAD_TIMEOUT,
+        sock_read=Config.RANGE_DOWNLOAD_READ_TIMEOUT,
+    )
+    response = await session.get(
+        request_url(url),
+        headers=request_headers,
+        timeout=timeout,
+        proxy=proxy,
+        allow_redirects=True,
+    )
+    async with response:
+        if response.status != 206:
+            response.raise_for_status()
+            raise ValueError(f"服务器未返回分片，HTTP {response.status}")
 
-        timeout = aiohttp.ClientTimeout(total=Config.VIDEO_DOWNLOAD_TIMEOUT)
-        response = await session.get(
-            request_url(url),
-            headers=request_headers,
-            timeout=timeout,
-            proxy=proxy,
-            allow_redirects=True,
-        )
-        async with response:
-            if response.status == 206:
-                parsed = _parse_content_range(response.headers.get("Content-Range"))
-                if (
-                    not parsed
-                    or parsed[0] != start
-                    or parsed[1] != end
-                    or (total_size is not None and parsed[2] != total_size)
-                ):
-                    logger.warning(
-                        f"Range响应范围异常: chunk={chunk_index}, "
-                        f"expected={start}-{end}, "
-                        f"actual={response.headers.get('Content-Range')}"
-                    )
-                    return None
-                expected = end - start + 1
-                chunks = []
-                received = 0
-                async for data in response.content.iter_chunked(
-                    min(Config.STREAM_DOWNLOAD_CHUNK_SIZE, expected + 1)
-                ):
-                    received += len(data)
-                    if received > expected:
-                        return None
-                    chunks.append(data)
-                return b"".join(chunks) if received == expected else None
-            logger.warning(
-                f"Range下载失败: chunk={chunk_index}, "
-                f"status={response.status}, range={start}-{end}"
+        parsed = _parse_content_range(response.headers.get("Content-Range"))
+        if (
+            not parsed
+            or parsed[0] != start
+            or parsed[1] != end
+            or (total_size is not None and parsed[2] != total_size)
+        ):
+            raise ValueError(
+                f"分片 {chunk_index} 响应范围异常，预期 {start}-{end}，"
+                f"实际 {response.headers.get('Content-Range')}"
             )
-    except Exception as e:
-        logger.warning(
-            f"Range下载异常: chunk={chunk_index}, range={start}-{end}, 错误: {e}"
-        )
-    return None
+
+        expected = end - start + 1
+        chunks = []
+        received = 0
+        async for data in response.content.iter_chunked(
+            min(Config.STREAM_DOWNLOAD_CHUNK_SIZE, expected + 1)
+        ):
+            received += len(data)
+            if received > expected:
+                raise ValueError(f"分片 {chunk_index} 正文超过请求范围")
+            chunks.append(data)
+        if received < expected:
+            raise aiohttp.ClientPayloadError(
+                f"分片 {chunk_index} 正文不完整，预期 {expected} 字节，收到 {received} 字节"
+            )
+        return b"".join(chunks)
 
 
 def _temporary_path(path: str) -> str:
@@ -259,128 +257,50 @@ async def range_download_file(
     )
 
     temp_path = _temporary_path(output_path)
-    try:
-        await run_blocking(_prepare_range_file, temp_path, file_size)
-    except asyncio.CancelledError:
-        cleanup_file(temp_path)
-        await active_budget.release(budget_reserved)
-        raise
-    except Exception as e:
-        logger.warning(f"创建Range目标文件失败: {output_path}, 错误: {e}")
-        cleanup_file(temp_path)
-        await active_budget.release(budget_reserved)
-        return None
-
     semaphore = asyncio.Semaphore(max_concurrent)
 
-    async def download_chunk(chunk_idx: int) -> Tuple[int, bool]:
-        """并发下载单个分片并写入目标文件的正确偏移。"""
+    async def download_chunk(chunk_idx: int) -> None:
+        """仅重试临时传输故障，完整接收分片后再写入对应偏移。"""
+        start = chunk_idx * chunk_size
+        end = min(start + chunk_size - 1, file_size - 1)
+        attempts = max(1, Config.DOWNLOAD_RETRY_ATTEMPTS)
         async with semaphore:
-            start = chunk_idx * chunk_size
-            end = min(start + chunk_size - 1, file_size - 1)
-            data = await _download_range(
-                session,
-                url,
-                start,
-                end,
-                headers,
-                proxy,
-                chunk_idx,
-                file_size,
-            )
-            if data is None:
-                return chunk_idx, False
+            for attempt in range(1, attempts + 1):
+                try:
+                    data = await _download_range(
+                        session, url, start, end, headers, proxy, chunk_idx, file_size
+                    )
+                    break
+                except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
+                    if attempt >= attempts or not _is_retryable_exception(exc):
+                        raise
+                    logger.debug(
+                        f"Range 分片 {chunk_idx} 下载失败，将重试（{attempt}/{attempts}）："
+                        f"{_format_download_error(exc)}"
+                    )
+                    await _sleep_before_retry(attempt)
 
-            expected_size = end - start + 1
-            if len(data) != expected_size:
-                logger.warning(
-                    f"Range分片长度异常: chunk={chunk_idx}, "
-                    f"expected={expected_size}, actual={len(data)}"
-                )
-                return chunk_idx, False
+            await run_blocking(_write_range_chunk, temp_path, start, data)
 
-            try:
-                await run_blocking(_write_range_chunk, temp_path, start, data)
-                return chunk_idx, True
-            except Exception as write_error:
-                logger.warning(
-                    f"写入Range分片失败: chunk={chunk_idx}, 错误: {write_error}"
-                )
-                return chunk_idx, False
-
-    tasks = [asyncio.create_task(download_chunk(i)) for i in range(num_chunks)]
+    # 任一分片最终失败后取消其余任务，等写盘线程结束再清理临时文件。
+    committed = False
     try:
-        results = await asyncio.gather(*tasks)
-    except asyncio.CancelledError:
-        for task in tasks:
-            if not task.done():
-                task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
-        cleanup_file(temp_path)
-        await active_budget.release(budget_reserved)
-        raise
-    except Exception as e:
-        for task in tasks:
-            if not task.done():
-                task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
-        logger.warning(f"Range下载写入流程失败: {url}, 错误: {e}")
-        cleanup_file(temp_path)
-        await active_budget.release(budget_reserved)
-        return None
-
-    failed_chunks = []
-    for result in results:
-        if isinstance(result, Exception):
-            logger.warning(f"Chunk下载异常: {result}")
-            failed_chunks.append(None)
-        elif isinstance(result, tuple) and len(result) == 2:
-            chunk_idx, success = result
-            if not success:
-                failed_chunks.append(chunk_idx)
-        else:
-            failed_chunks.append(None)
-
-    if failed_chunks:
-        logger.warning(
-            f"部分chunks下载失败 ({len(failed_chunks)}/{num_chunks})，"
-            f"放弃Range结果: {url}"
-        )
-        cleanup_file(temp_path)
-        await active_budget.release(budget_reserved)
-        return None
-
-    try:
+        await run_blocking(_prepare_range_file, temp_path, file_size)
+        await gather_cancel_on_error(*(download_chunk(i) for i in range(num_chunks)))
         actual_size = await run_blocking(os.path.getsize, temp_path)
-    except asyncio.CancelledError:
-        cleanup_file(temp_path)
-        await active_budget.release(budget_reserved)
-        raise
-    except Exception as e:
-        logger.warning(f"读取Range下载文件大小失败: {output_path}, 错误: {e}")
-        cleanup_file(temp_path)
-        await active_budget.release(budget_reserved)
-        return None
-
-    if actual_size != file_size:
-        logger.warning(
-            f"Range下载文件大小异常: {url}, expected={file_size}, actual={actual_size}"
-        )
-        cleanup_file(temp_path)
-        await active_budget.release(budget_reserved)
-        return None
-
-    try:
+        if actual_size != file_size:
+            raise ValueError(
+                f"文件大小异常，预期 {file_size} 字节，实际 {actual_size} 字节"
+            )
         _replace_file(temp_path, output_path)
-    except asyncio.CancelledError:
-        cleanup_file(temp_path)
-        await active_budget.release(budget_reserved)
-        raise
-    except Exception as e:
-        logger.warning(f"提交Range下载文件失败: {output_path}, 错误: {e}")
-        cleanup_file(temp_path)
-        await active_budget.release(budget_reserved)
+        committed = True
+    except (aiohttp.ClientError, asyncio.TimeoutError, OSError, ValueError) as exc:
+        logger.warning(f"Range 分片下载或写入失败：{_format_download_error(exc)}")
         return None
+    finally:
+        if not committed:
+            cleanup_file(temp_path)
+            await active_budget.release(budget_reserved)
 
     size_mb = actual_size / (1024 * 1024)
     logger.debug(f"Range下载完成: {url}, file={output_path}, size={size_mb:.2f}MB")
