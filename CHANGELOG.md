@@ -1,5 +1,11 @@
 # 更新日志
 
+## [2.1.1] - 2027-01-02
+
+- 修复 Gemini 新版 `share.gemini.google` 短链没有输出的问题。短链展开和对话读取均使用 Gemini 的代理设置。
+- 新增 ChatGPT 单条公开回复、Qwen 国际版单轮问答和 Meta AI 的 `/share/c/` 链接解析。ChatGPT 工作区专用链接会提示需要成员登录。
+- 修复部分豆包移动端短码和旧版文字块无法读取的问题。改进 13 个对话平台在中文引号、书名号和行内代码中的链接识别。
+
 ## [2.1.0] - 2027-01-02
 
 - 新增 13 个平台的公开 AI 对话分享解析，涵盖 DeepSeek、豆包、Kimi、智谱清言、阶跃 AI、ChatGPT、Gemini、Qwen 国际版、Perplexity、Poe、Meta AI、Mistral Le Chat 和 Z.ai。只读取匿名可见的发言文字，跳过附件、思考过程和工具记录。

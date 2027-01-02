@@ -11,7 +11,7 @@
 [![License](https://img.shields.io/badge/License-AGPLv3-blue.svg)](https://www.gnu.org/licenses/agpl-3.0.html)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-blue.svg)](https://www.python.org/)
 [![AstrBot](https://img.shields.io/badge/AstrBot-Plugin-orange.svg)](https://github.com/AstrBotDevs/AstrBot)
-[![Version](https://img.shields.io/badge/Version-v2.1.0-green.svg)](https://github.com/twobirdsfly/astrbot_plugin_media_parser/releases)
+[![Version](https://img.shields.io/badge/Version-v2.1.1-green.svg)](https://github.com/twobirdsfly/astrbot_plugin_media_parser/releases)
 
 [快速开始](#quick-start) · [支持平台](#platforms) · [AI 对话](#ai-shares) · [默认行为](#defaults) · [常用配置](#settings) · [卡片效果](#card-examples) · [高级功能](#advanced)
 
@@ -65,7 +65,8 @@ Docker 部署需留意媒体缓存目录。AstrBot 与协议端分开运行时�
 在 **消息输出 → 发送行为：消息聚合** 中选择聚合模式。只想让某个 AI 平台发图片时，可在 **媒体解析设置 → 平台输出** 中为它选择「对话卡」。
 
 - **升级后未识别链接**　原有平台选择会保留。请在「平台开关与输出模式 → 发送文本的平台」勾选对应平台，并在「文本元数据」中保留「简介/正文」。
-- **访问限制**　Qwen 仅适用于国际版。智谱清言需要在 AstrBot 的 Python 环境执行 `python -m playwright install chromium`。私有会话、已撤销的分享或要求登录、验证的页面可能无法解析。详见[分享格式和匿名访问核查](docs/AI_SHARES.md)。
+- **分享范围**　Gemini 可直接发送 `share.gemini.google` 短链。ChatGPT 可分享单条回复，Qwen 国际版可分享单轮问答。工作区专用链接、私有会话、已撤销或要求验证的分享无法保证读取。详见[分享格式和匿名访问核查](docs/AI_SHARES.md)。
+- **网络与浏览器**　如果部署环境无法直连，请在 AstrBot 插件配置的「代理设置」中填写代理地址，并在「使用代理的用途」中勾选对应平台，例如「Gemini 解析使用代理」。智谱清言需要在 AstrBot 的 Python 环境执行 `python -m playwright install chromium`。
 
 <a id="defaults"></a>
 

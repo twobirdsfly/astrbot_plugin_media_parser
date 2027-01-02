@@ -13,7 +13,7 @@ from .base import BaseVideoParser
 
 
 LINK = public_link_pattern(
-    r"chat\.qwen\.ai/s/([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})"
+    r"chat\.qwen\.ai/s/((?:t_)?[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})"
 )
 BASE_URL = "https://chat.qwen.ai/s/"
 MAX_RESPONSE_BYTES = 8 * 1024 * 1024
@@ -24,8 +24,22 @@ def _messages(body: str, share_id: str) -> Iterator[Tuple[str, str]]:
     data = json.loads(body)["data"]
     if data.get("id") != share_id:
         return
-    # history 中含重新生成前的分支，按分享页展示的消息列表读取。
-    for message in data["chat"]["messages"]:
+    if share_id.startswith("t_"):
+        # 单轮分享只展示选中的回答和直接对应的问题。
+        history = data["chat"]["history"]
+        messages = history["messages"]
+        current = history["currentId"]
+        reply = next((m for m in messages if m["id"] == current and m["role"] == "assistant"), None)
+        if not reply:
+            return
+        question = next(
+            (m for m in messages if m["id"] == reply.get("parentId") and m["role"] == "user"), None,
+        )
+        visible = [question, reply] if question else [reply]
+    else:
+        # 完整分享按展示分支读取，排除重新生成前的版本。
+        visible = data["chat"]["messages"]
+    for message in visible:
         blocks = message.get("content_list")
         if message["role"] == "assistant" and blocks:
             parts = [part["content"] for part in blocks if part.get("phase") == "answer"]
@@ -74,7 +88,7 @@ class QwenParser(BaseVideoParser):
         Returns:
             原文位置和规范链接。
         """
-        return [(match.start(), BASE_URL + match[1]) for match in LINK.finditer(text or "")]
+        return [(match.start(), BASE_URL + match[1].lower()) for match in LINK.finditer(text or "")]
 
     async def parse(self, session: aiohttp.ClientSession, url: str) -> Optional[MediaMetadata]:
         """获取 Qwen 公开对话。
@@ -89,11 +103,12 @@ class QwenParser(BaseVideoParser):
         match = LINK.fullmatch(url or "")
         if not match:
             raise ValueError("无效的 Qwen 分享链接")
-        share_id = match[1]
+        share_id = match[1].lower()
+        endpoint = "share/message" if share_id.startswith("t_") else "chats/share"
         try:
             async with self.semaphore:
                 async with session.get(
-                    f"https://chat.qwen.ai/api/v2/chats/share/{share_id}",
+                    f"https://chat.qwen.ai/api/v2/{endpoint}/{share_id}",
                     headers=build_request_headers(custom_headers={"Accept": "application/json, */*"}),
                     timeout=aiohttp.ClientTimeout(total=Config.DEFAULT_TIMEOUT),
                     allow_redirects=False,

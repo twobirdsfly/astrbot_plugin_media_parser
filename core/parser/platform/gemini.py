@@ -13,9 +13,11 @@ from .base import BaseVideoParser
 
 
 LINK = public_link_pattern(
-    r"(?:gemini\.google\.com/share|g\.co/gemini/share)/([0-9a-f]{12}|[0-9a-f]{32})"
+    r"(?:(?:gemini\.google\.com/share|g\.co/gemini/share)/([0-9a-f]{12}|[0-9a-f]{32})"
+    r"|share\.gemini\.google/([A-Za-z0-9]{12}))"
 )
 BASE_URL = "https://gemini.google.com/share/"
+SHORT_URL = "https://share.gemini.google/"
 MAX_RESPONSE_BYTES = 8 * 1024 * 1024
 
 
@@ -81,7 +83,26 @@ class GeminiParser(BaseVideoParser):
         Returns:
             原文位置和规范链接。
         """
-        return [(match.start(), BASE_URL + match[1]) for match in LINK.finditer(text or "")]
+        return [
+            (match.start(), BASE_URL + match[1].lower() if match[1] else SHORT_URL + match[2])
+            for match in LINK.finditer(text or "")
+        ]
+
+    async def _resolve_short_link(self, session: aiohttp.ClientSession, code: str) -> str:
+        """只读取一次官方跳转，从分享页地址提取编号，不跟随任意重定向。"""
+        async with session.get(
+            SHORT_URL + code, headers=build_request_headers(),
+            timeout=aiohttp.ClientTimeout(total=Config.DEFAULT_TIMEOUT),
+            allow_redirects=False, proxy=self.proxy_url,
+        ) as response:
+            location = response.headers.get("Location", "")
+            target = LINK.fullmatch(location)
+            if (
+                response.status not in (301, 302, 303, 307, 308)
+                or not location.startswith(BASE_URL) or not target or not target[1]
+            ):
+                raise RuntimeError("Gemini 短链未指向公开对话分享页")
+            return target[1].lower()
 
     async def parse(self, session: aiohttp.ClientSession, url: str) -> Optional[MediaMetadata]:
         """获取 Gemini 公开对话。
@@ -96,9 +117,9 @@ class GeminiParser(BaseVideoParser):
         match = LINK.fullmatch(url or "")
         if not match:
             raise ValueError("无效的 Gemini 分享链接")
-        share_id = match[1]
         try:
             async with self.semaphore:
+                share_id = match[1].lower() if match[1] else await self._resolve_short_link(session, match[2])
                 async with session.post(
                     "https://gemini.google.com/_/BardChatUi/data/batchexecute?rpcids=ujx1Bf",
                     data={"f.req": json.dumps([[["ujx1Bf", json.dumps([None, share_id, [4]]), None, "generic"]]])},
@@ -121,7 +142,7 @@ class GeminiParser(BaseVideoParser):
         except asyncio.CancelledError:
             raise
         except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
-            raise RuntimeError("Gemini 分享请求失败") from exc
+            raise RuntimeError("Gemini 分享请求失败，请检查网络和 Gemini 解析代理设置") from exc
         except (ValueError, TypeError, KeyError, IndexError, AttributeError, RecursionError) as exc:
             raise RuntimeError("Gemini 分享已失效或页面结构发生变化") from exc
         if not turns:

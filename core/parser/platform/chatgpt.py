@@ -14,9 +14,10 @@ from .base import BaseVideoParser
 
 
 LINK = public_link_pattern(
-    r"(?:chatgpt\.com|chat\.openai\.com)/share/([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})"
+    r"(?:chatgpt\.com|chat\.openai\.com)/(share/(?:e/)?[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}"
+    r"|s/[tm]_[0-9a-f]{32})"
 )
-BASE_URL = "https://chatgpt.com/share/"
+BASE_URL = "https://chatgpt.com/"
 MAX_RESPONSE_BYTES = 8 * 1024 * 1024
 
 
@@ -29,7 +30,7 @@ def _messages(body: str, share_id: str) -> Iterator[Tuple[str, str]]:
     for row in transcript["rows"]:
         frame = row["frame"]
         source = row.get("source") or {}
-        if source.get("publicShareId", share_id) != share_id:
+        if any(source.get(key, share_id) != share_id for key in ("publicShareId", "publicPostId")):
             raise ValueError("分享标识不一致")
         text = frame.get("text") or source.get("markdown") or (source.get("dil") or {}).get("fallbackMarkdown")
         yield frame.get("role"), text
@@ -75,7 +76,7 @@ class ChatGPTParser(BaseVideoParser):
         Returns:
             原文位置和规范链接。
         """
-        return [(match.start(), BASE_URL + match[1]) for match in LINK.finditer(text or "")]
+        return [(match.start(), BASE_URL + match[1].lower()) for match in LINK.finditer(text or "")]
 
     async def parse(self, session: aiohttp.ClientSession, url: str) -> Optional[MediaMetadata]:
         """获取 ChatGPT 公开对话。
@@ -90,11 +91,14 @@ class ChatGPTParser(BaseVideoParser):
         match = LINK.fullmatch(url or "")
         if not match:
             raise ValueError("无效的 ChatGPT 分享链接")
-        share_id = match[1]
+        path = match[1].lower()
+        if path.startswith("share/e/"):
+            raise RuntimeError("ChatGPT 工作区分享需要成员登录，请使用公开对话分享链接")
+        share_id = path.rsplit("/", 1)[1]
         try:
             async with self.semaphore:
                 async with session.get(
-                    BASE_URL + share_id,
+                    BASE_URL + path,
                     headers=build_request_headers(custom_headers={"Accept": "text/html,application/xhtml+xml"}),
                     timeout=aiohttp.ClientTimeout(total=Config.DEFAULT_TIMEOUT),
                     allow_redirects=False,
@@ -119,4 +123,4 @@ class ChatGPTParser(BaseVideoParser):
             raise RuntimeError("ChatGPT 分享已失效或页面结构发生变化") from exc
         if not turns:
             raise RuntimeError("ChatGPT 分享未提供可匿名读取的对话文字")
-        return {"url": BASE_URL + share_id, "conversation": turns}
+        return {"url": BASE_URL + path, "conversation": turns}

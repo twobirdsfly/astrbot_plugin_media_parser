@@ -13,7 +13,7 @@ from .base import BaseVideoParser
 
 
 LINK = public_link_pattern(
-    r"(?:www\.)?meta\.ai/share/([A-Za-z0-9_-]{8,64})"
+    r"(?:www\.)?meta\.ai/share/(?:c/)?([A-Za-z0-9_-]{8,64})"
 )
 BASE_URL = "https://meta.ai/share/"
 MAX_RESPONSE_BYTES = 8 * 1024 * 1024

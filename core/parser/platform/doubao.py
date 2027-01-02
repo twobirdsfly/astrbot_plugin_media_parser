@@ -38,7 +38,11 @@ def _messages(body: str, share_id: str) -> Iterator[Tuple[str, str]]:
                              if item.get("key") == "shareInfo" and item.get("routerDataFnName") == "p")
     for snapshot in snapshots:
         data = snapshot.get("data") or {}
-        if data.get("share_info", {}).get("share_id") != share_id:
+        # 部分移动端短码与快照内部编号不同，必须由快照的规范链接确认归属。
+        if (
+            data.get("share_info", {}).get("share_id") != share_id
+            and snapshot.get("canonicalUrl") != BASE_URL + share_id
+        ):
             continue
         for message in data["message_snapshot"]["message_list"]:
             role = {1: "user", 2: "assistant"}.get(message.get("user_type"))
@@ -46,8 +50,14 @@ def _messages(body: str, share_id: str) -> Iterator[Tuple[str, str]]:
                 continue
             blocks = message.get("content_block")
             if blocks:
-                parts = [block["content"]["text_block"]["text"] for block in blocks
-                         if block.get("block_type") == 10000]
+                parts = []
+                for block in blocks:
+                    if block.get("block_type") != 10000:
+                        continue
+                    content = block["content"]
+                    if isinstance(content, str):
+                        content = json.loads(content)
+                    parts.append(content.get("text_block", content)["text"])
                 yield role, "\n".join(parts)
             elif message.get("content_type") == 1:
                 yield role, json.loads(message["content"])["text"]
