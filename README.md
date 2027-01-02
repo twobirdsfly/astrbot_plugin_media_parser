@@ -6,14 +6,14 @@
 
 **把聊天里的平台链接，变成可直接阅读和发送的媒体内容。**
 
-视频 · 音频 · 图片 · 图文 · 热评
+视频 · 音频 · 图片 · 图文 · 热评 · AI 对话
 
 [![License](https://img.shields.io/badge/License-AGPLv3-blue.svg)](https://www.gnu.org/licenses/agpl-3.0.html)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-blue.svg)](https://www.python.org/)
 [![AstrBot](https://img.shields.io/badge/AstrBot-Plugin-orange.svg)](https://github.com/AstrBotDevs/AstrBot)
-[![Version](https://img.shields.io/badge/Version-v2.0.1-green.svg)](https://github.com/drdon1234/astrbot_plugin_media_parser/releases)
+[![Version](https://img.shields.io/badge/Version-v2.1.0-green.svg)](https://github.com/twobirdsfly/astrbot_plugin_media_parser/releases)
 
-[快速开始](#quick-start) · [支持平台](#platforms) · [默认行为](#defaults) · [常用配置](#settings) · [卡片效果](#card-examples) · [高级功能](#advanced)
+[快速开始](#quick-start) · [支持平台](#platforms) · [AI 对话](#ai-shares) · [默认行为](#defaults) · [常用配置](#settings) · [卡片效果](#card-examples) · [高级功能](#advanced)
 
 </div>
 
@@ -43,8 +43,29 @@ Docker 部署需留意媒体缓存目录。AstrBot 与协议端分开运行时�
 | 雪球 | 酷安 | 微信 | 知乎 |
 | 百度贴吧 | NGA | 虎扑 | 豆瓣 |
 | V2EX | 稀土掘金 | CSDN | 博客园 |
-| Gitee | TikTok | YouTube | Steam |
-| Twitter/X | Pixiv | GitHub | GitLab |
+| Gitee | DeepSeek | 豆包 | Kimi |
+| 智谱清言 | 阶跃 AI | TikTok | YouTube |
+| Steam | Twitter/X | Pixiv | GitHub |
+| GitLab | ChatGPT | Gemini | Qwen |
+| Perplexity | Poe | Meta AI | Mistral Le Chat |
+| Z.ai | | | |
+
+<a id="ai-shares"></a>
+
+### AI 对话分享
+
+在 AI 平台使用「分享」创建**公开对话链接**，再把链接发给机器人。插件只读取分享者公开且无需登录就能查看的发言文字，跳过附件、思考过程和工具记录。发送到群聊前，请确认对话适合公开。
+
+| 输出设置 | 发送效果 |
+| --- | --- |
+| 普通文字，不聚合（默认） | 按顺序逐条发送，长发言分段，每段以 `【用户】` 或 `【AI】` 开头 |
+| 普通文字，全部聚合或达到聚合条件 | 合并转发时分别用「用户」和「AI」两个模拟身份发言，长回复沿用同一身份。昵称和头像的显示取决于协议端 |
+| 渲染为图片 | 每个链接生成独立[对话卡](#conversation-examples)，沿用卡片主题、字体与分页设置。绘制失败时改发文字 |
+
+在 **消息输出 → 发送行为：消息聚合** 中选择聚合模式。只想让某个 AI 平台发图片时，可在 **媒体解析设置 → 平台输出** 中为它选择「对话卡」。
+
+- **升级后未识别链接**　原有平台选择会保留。请在「平台开关与输出模式 → 发送文本的平台」勾选对应平台，并在「文本元数据」中保留「简介/正文」。
+- **访问限制**　Qwen 仅适用于国际版。智谱清言需要在 AstrBot 的 Python 环境执行 `python -m playwright install chromium`。私有会话、已撤销的分享或要求登录、验证的页面可能无法解析。详见[分享格式和匿名访问核查](docs/AI_SHARES.md)。
 
 <a id="defaults"></a>
 
@@ -108,12 +129,20 @@ Docker 部署需留意媒体缓存目录。AstrBot 与协议端分开运行时�
 
 ## 🖼️ 卡片效果
 
-两张示例均使用玫瑰便签、思源宋体，附三条热评。点击图片可查看原尺寸。
+视频和图文示例使用玫瑰便签、思源宋体，附三条热评。点击图片可查看原尺寸。
 
 | 视频 · 《黑神话：悟空》最终预告 | 图文 · 《万界道友》开发分享 |
 | :---: | :---: |
 | <a href="docs/images/video-card.webp"><img src="docs/images/video-card.webp" width="360" alt="视频分享卡，从标题、封面和简介到三条热评"></a> | <a href="docs/images/article-card.webp"><img src="docs/images/article-card.webp" width="360" alt="图文分享卡，先介绍游戏玩法，中间穿插游戏界面截图，随后是作者的交流邀请和三条热评"></a> |
 | [B 站原视频](https://www.bilibili.com/video/BV1oH4y1c7Kk) | [V2EX 原帖](https://www.v2ex.com/t/1246997) |
+
+<a id="conversation-examples"></a>
+
+### AI 对话卡
+
+| 雾灰简约 | 深蓝磨砂 |
+| :---: | :---: |
+| <a href="docs/images/conversation-mist.webp"><img src="docs/images/conversation-mist.webp" width="360" alt="浅色对话卡，用户和 AI 分两轮讨论晚霞的颜色"></a> | <a href="docs/images/conversation-frost.webp"><img src="docs/images/conversation-frost.webp" width="360" alt="深色对话卡，同一段晚霞问答使用深蓝磨砂主题"></a> |
 
 <a id="advanced"></a>
 

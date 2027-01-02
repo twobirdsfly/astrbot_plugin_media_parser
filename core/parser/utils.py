@@ -14,6 +14,23 @@ class SkipParse(Exception):
     pass
 
 
+def public_link_pattern(address: str) -> re.Pattern[str]:
+    """为限定主机与路径的公开链接添加边界，避免匹配嵌套网址或路径前缀。
+
+    Args:
+        address: 不含协议、查询串和片段的地址正则表达式。
+
+    Returns:
+        可用于文本提链和单链接完整校验的表达式。
+    """
+    return re.compile(
+        r"(?<![A-Za-z0-9_.:/@%?=&#-])https?://" + address
+        + r"""/?(?:[?#][^\s<>"'」』()（）【】\[\]，。！？、；]*)?"""
+        + r"""(?=$|[\s<>"'」』()（）【】\[\]，。！？、；,;!\u3000\u3400-\u9fff]|\.(?!\w))""",
+        re.IGNORECASE | re.ASCII,
+    )
+
+
 def profile_image_url(profile: Any, *fields: str, hosts: Sequence[str], base: str = "") -> str:
     """从已定位的作者资料中选择平台图床上的头像，保留图片签名。"""
     if not isinstance(profile, dict):

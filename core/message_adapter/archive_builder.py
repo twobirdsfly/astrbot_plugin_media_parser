@@ -134,6 +134,8 @@ def format_archive_metadata(
     _append_field(lines, "作者", metadata.get("author"))
     _append_field(lines, "发布时间", metadata.get("timestamp"))
     _append_field(lines, "简介", metadata.get("desc"))
+    for turn in metadata.get("conversation", []):
+        lines.append(f"【{turn.label}】{turn.text}")
     if metadata.get("content_summary"):
         lines.append(metadata["content_summary"])
     if metadata.get("repository_summary"):
@@ -232,6 +234,8 @@ def _build_archive_details(
         for key in safe_fields
         if metadata.get(key) not in (None, "", [], {})
     }
+    if metadata.get("conversation"):
+        details["conversation"] = [turn._asdict() for turn in metadata["conversation"]]
     details["valid_video_count"] = _count_valid_media(metadata, "video")
     details["valid_image_count"] = _count_valid_media(metadata, "image")
     details["valid_audio_count"] = _count_valid_media(metadata, "audio")

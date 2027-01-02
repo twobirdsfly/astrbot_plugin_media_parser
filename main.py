@@ -79,7 +79,7 @@ if _plugin_directory.parent.name in {"plugins", "reserved_plugins"}:
     "astrbot_plugin_media_parser",
     "drdon1234",
     "聚合解析平台分享内容，发送视频、音频、图片与文本",
-    "2.0.1",
+    "2.1.0",
 )
 class VideoParserPlugin(Star):
     def __init__(self, context: Context, config: "AstrBotConfig"):
@@ -417,6 +417,8 @@ class VideoParserPlugin(Star):
     @staticmethod
     def _has_text_metadata(metadata: Dict[str, Any]) -> bool:
         """判断解析结果是否包含可发送的文本元数据。"""
+        if metadata.get("conversation"):
+            return text_metadata_field_enabled(metadata, "description")
         fields = metadata.get("_text_metadata_fields")
         if not isinstance(fields, dict):
             fields = {}
@@ -623,7 +625,13 @@ class VideoParserPlugin(Star):
         try:
             for run_start, run_end in runs:
                 nodes = link_nodes[run_start:run_end]
-                paths = await self._render_text_groups([nodes], cfg, comments)
+                turns = link_meta.get("conversation") if link_meta else None
+                if turns:
+                    paths = await self._render_text_to_images(
+                        "", cfg, title=f"AI 对话分享  ·  {len(turns)} 条消息", conversation=turns,
+                    )
+                else:
+                    paths = await self._render_text_groups([nodes], cfg, comments)
                 rendered_paths.extend(paths)
                 rendered_runs.append(paths)
         except asyncio.CancelledError:
@@ -668,6 +676,9 @@ class VideoParserPlugin(Star):
             cursor = run_end
         rebuilt.extend(link_nodes[cursor:])
         link_nodes[:] = rebuilt
+        if link_meta and rendered_paths and link_meta.get("conversation"):
+            # 渲染成功后发送图片，失败则保留双角色转发需要的原始发言。
+            link_meta["conversation"] = []
         return registered
 
     async def _render_link_card(
@@ -791,7 +802,8 @@ class VideoParserPlugin(Star):
                 metadata.get("_custom_card")
                 or getattr(cfg.message.text_metadata, "render_layout", "文字卡") == "分享卡"
             )
-            if (metadata and not metadata.get("error") and metadata.get("_enable_text_metadata", True)
+            if (metadata and not link_meta.get("conversation") and not metadata.get("error")
+                    and metadata.get("_enable_text_metadata", True)
                     and (share or link_meta.get("inline_images"))):
                 translations = translation_nodes[idx] if idx < len(translation_nodes or []) else []
                 try:

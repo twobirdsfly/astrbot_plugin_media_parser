@@ -66,6 +66,11 @@ PARSER_DISCOVERY_ORDER = (
     "csdn",
     "cnblogs",
     "gitee",
+    "deepseek",
+    "doubao",
+    "kimi",
+    "chatglm",
+    "stepfun",
     "tiktok",
     "youtube",
     "steam",
@@ -73,6 +78,14 @@ PARSER_DISCOVERY_ORDER = (
     "pixiv",
     "github",
     "gitlab",
+    "chatgpt",
+    "gemini",
+    "qwen",
+    "perplexity",
+    "poe",
+    "metaai",
+    "mistral",
+    "zai",
 )
 PARSER_DISCOVERY_ORDER_INDEX = {
     module_name: index for index, module_name in enumerate(PARSER_DISCOVERY_ORDER)
@@ -269,6 +282,10 @@ def print_metadata(
     image_urls = metadata.get("image_urls", [])
 
     if enable_text_metadata:
+        if metadata.get("conversation"):
+            for turn in metadata["conversation"]:
+                print(f"【{turn.label}】{turn.text}")
+            return
         print(f"标题: {metadata.get('title', 'N/A')}")
         print(f"作者: {metadata.get('author', 'N/A')}")
         print(f"简介: {metadata.get('desc', 'N/A')}")

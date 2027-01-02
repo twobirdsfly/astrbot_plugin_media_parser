@@ -103,6 +103,7 @@ const pack = "message.packing.";
 const hot = "message.hot_comments.";
 const modeKeys = id => ["text_platforms", "media_platforms", "video_without_text"]
   .filter(key => model.fields["parsers." + key].options.includes(id)).map(key => "parsers." + key + "." + id);
+const conversationOnly = id => !model.fields["parsers.media_platforms"].options.includes(id);
 const attachments = {card_original_images:"原图", card_original_videos:"原视频", card_audio:"音频"};
 const cardMode = meta + "card_media_mode";
 const cardMedia = meta + "card_media.";
@@ -115,7 +116,7 @@ const modes = [
   ["文本和媒体", true, true, false], ["视频直发，帖子图文", true, true, true],
 ];
 const modeIndex = (id, get = value) => {
-  const [text, rich, video] = modeKeys(id).map(get);
+  const [text, rich = false, video] = modeKeys(id).map(get);
   return text && rich && video ? 4 : Number(text) + 2 * Number(rich);
 };
 const hotKey = id => hot + "excluded." + id;
@@ -210,6 +211,10 @@ function cardSelection(id, get = value) {
 function outputLabel(id, get = value) {
   const format = outputFormat(id, get);
   const mode = modeIndex(id, get);
+  if (mode && conversationOnly(id)) {
+    if (format === "default") return get(meta + "render_to_image") ? "默认 · 对话卡" : "默认 · 对话文字";
+    return format === "card" ? "对话卡" : "对话文字";
+  }
   const selected = cardSelection(id, get);
   if (selected) {
     const extras = selected.map(key => attachments[key]);
@@ -226,6 +231,7 @@ function outputLabel(id, get = value) {
 }
 function outputValues(id, mode, format, extras = []) {
   const values = {};
+  if (mode === 2 && conversationOnly(id)) return values;
   modeKeys(id).forEach((key, idx) => values[key] = modes[mode][idx + 1]);
   for (const k of extraKeys(id)) {
     const enabled = k === "card_platforms" ? format === "card" : k === "plain_platforms" ? format === "plain" : extras.includes(k);
@@ -247,18 +253,21 @@ function editOutput(ids) {
   const mode = modeIndex(id);
   if (!batch) choosePlatform(id);
   const canUse = key => ids.some(item => model.fields["parsers." + key].options.includes(item));
+  const hasMedia = canUse("media_platforms");
   const inherited = value(meta + "render_to_image") ? value(meta + "render_layout") : "普通文字";
   $("output-title").textContent = batch ? "设置 " + ids.length + " 个平台的输出" : platformNames()[id] + " · 输出方式";
   $("output-note").textContent = batch ? "覆盖筛选结果的输出组合。仅支持对应媒体的平台会应用该选项。" : "跟随样式会随「消息样式」一起变更。也可为这个平台单独指定分享卡或普通文字。";
+  if (!hasMedia) $("output-note").textContent = "公开对话只读取文字。图片模式统一使用对话卡，合并转发文字时按用户和 AI 区分发言。";
   $("formats").replaceChildren();
   for (const [key, title] of [["default", "跟随样式 · " + inherited], ["card", "分享卡"], ["plain", "普通文字"], ["media", "仅媒体"], ["off", "关闭"]]) {
+    if (!hasMedia && key === "media") continue;
     const row = el("label");
     const radio = el("input");
     radio.type = "radio";
     radio.name = "format";
     radio.value = key;
     radio.checked = key === (batch ? "default" : outputFormat(id));
-    row.append(radio, title);
+    row.append(radio, !hasMedia ? title.replace(/分享卡|文字卡/g, "对话卡") : title);
     $("formats").append(row);
   }
   $("rich").checked = batch || mode !== 1;
@@ -279,7 +288,7 @@ function editOutput(ids) {
   function update() {
     const format = $("output-form").elements.format.value;
     const card = format === "card";
-    $("attachments").hidden = ["off", "media"].includes(format);
+    $("attachments").hidden = !hasMedia || ["off", "media"].includes(format);
     const share = card || (format === "default" && inherited === "分享卡");
     $("rich-title").textContent = share ? "允许卡内配图和附加媒体" : "发送媒体";
     $("card-options").hidden = !card || !$("rich").checked;
@@ -364,7 +373,8 @@ function platforms() {
     ...(active ? [["follow", "跟随全局"]] : [])], "", "批量设置输出", async mode => {
     batch.value = "";
     if (!mode || !visible.length) return;
-    const ids = [...visible];
+    const ids = visible.filter(id => mode !== "2" || !conversationOnly(id));
+    if (!ids.length) return notify("当前筛选的平台只提供对话文字。");
     if (mode === "compose") return editOutput(ids);
     const title = mode === "follow" ? "跟随全局" : presets[mode];
     const changes = ids.map(id => mode === "follow" ? null : outputValues(id, Number(mode), "default"));
@@ -895,7 +905,8 @@ function choosePlatform(id) {
   const audio = ["netease", "ximalaya"].includes(id);
   if (modeKeys(id).length === 3) items.append(new Option("视频", "video"));
   if (audio) items.append(new Option("音频", "audio"));
-  items.append(new Option("图文", "post"), new Option("纯文字", "text"));
+  if (conversationOnly(id)) items.append(new Option("对话", "conversation"));
+  else items.append(new Option("图文", "post"), new Option("纯文字", "text"));
   if ([...items.options].some(opt => opt.value === previous)) items.value = previous;
   preview();
 }
@@ -944,6 +955,20 @@ function preview() {
     node.style.fontFamily = {"思源黑体":"sans-serif", "霞鹜文楷":"KaiTi,serif", "思源宋体":"SimSun,serif"}[value(meta + "render_font_family")];
   }
   const field = key => text && value(meta + "fields." + key);
+  if (type === "conversation") {
+    if (!field("body")) return stop("请在文本字段中开启「简介/正文」。");
+    const turns = [["用户", "为什么日落时天空会变红？"], ["AI", "傍晚阳光穿过的大气层更厚，蓝光更容易被散射，留下的红光和橙光就更明显。"]];
+    const packing = value(pack + "mode");
+    if (rendered || packing === "全部聚合") {
+      node.append(el("small", "", rendered ? "AI 对话分享 · 2 条消息" : "合并转发"));
+      for (const [role, content] of turns) node.append(el("strong", "", role), el("span", "", content));
+      example.append(node);
+    } else {
+      for (const [role, content] of turns) example.append(el("div", "reply", "【" + role + "】" + content));
+    }
+    if (packing === "按条件聚合") example.append(el("p", "notes", packing));
+    return;
+  }
   if (field("title")) node.append(el("strong", "", "山湖日记 · 追一场日落"));
   const info = [field("author") && "林间来信", field("timestamp") && "昨天 18:26"].filter(Boolean);
   if (info.length) node.append(el("small", "", info.join("  ·  ")));

@@ -18,6 +18,7 @@ from .render_options import (
 )
 
 if TYPE_CHECKING:
+    from ..types import ChatTurn
     from .card_themes import CardTheme
 
 
@@ -99,6 +100,7 @@ class _TextLine:
     trailing: str = ""
     baseline_offset: int = 0
     paragraph_gap: bool = False
+    starts_turn: bool = False
 
 
 async def render_text_metadata_images(
@@ -120,6 +122,7 @@ async def render_text_metadata_images(
     embedded: list[str] | None = None,
     original_keyword: str = "",
     link_keyword: str = "",
+    conversation: list[ChatTurn] | None = None,
 ) -> List[str]:
     """将文本元数据渲染为本地 PNG 文件。
 
@@ -140,6 +143,7 @@ async def render_text_metadata_images(
         embedded: 按绘制顺序登记的封面、图集与正文配图路径。
         original_keyword: 分享卡引用取原图的实际关键词，留空隐藏提示。
         link_keyword: 有正文链接可取回时显示的关键词。
+        conversation: 按发言顺序排版的公开对话。
         timeout_seconds: 渲染超时时间（秒）。
 
     Returns:
@@ -150,11 +154,13 @@ async def render_text_metadata_images(
         ValueError: 文本为空或排版超过渲染资源预算。
         asyncio.TimeoutError: 渲染超时。
     """
-    if not str(text or "").strip() and not blocks and not share:
+    if not str(text or "").strip() and not blocks and not share and not conversation:
         raise ValueError("没有可渲染的文本元数据")
 
     await ensure_render_fonts(font_family, font_proxy_url)
     visible_text = str(text) + str(title) + _block_text(blocks)
+    if conversation:
+        visible_text += "".join(turn.text for turn in conversation)
     if share:
         visible_text += share.author + share.platform + original_keyword + link_keyword
     if _has_emoji(visible_text) and not await asyncio.to_thread(_emoji_font_is_available):
@@ -174,7 +180,7 @@ async def render_text_metadata_images(
         PAGINATED_MAX_HEIGHT if paginate else 0,
         _normalize_spacing(line_spacing, DEFAULT_LINE_SPACING, 1.0),
         _normalize_spacing(paragraph_spacing, DEFAULT_PARAGRAPH_SPACING, 0.0),
-        blocks, share, embedded, original_keyword, link_keyword,
+        blocks, share, embedded, original_keyword, link_keyword, conversation,
     ))
     completed = False
     try:
@@ -441,6 +447,7 @@ def _render_text_metadata_image_sync(
     embedded: list[str] | None = None,
     original_keyword: str = "",
     link_keyword: str = "",
+    conversation: list[ChatTurn] | None = None,
 ) -> List[str]:
     """同步绘制文本元数据图片，max_height 大于 0 时按高度分页。"""
     try:
@@ -465,6 +472,8 @@ def _render_text_metadata_image_sync(
         "detail": _load_font(ImageFont, round(font_size * .71), font_family=font_family),
     }
     emoji_needed = _has_emoji(text + title + _block_text(blocks) + (share.author + original_keyword + link_keyword if share else ""))
+    if conversation:
+        emoji_needed = emoji_needed or any(_has_emoji(turn.text) for turn in conversation)
     if emoji_needed:
         fonts = {
             key: _FallbackFont(font, _load_emoji_font(ImageFont, font.size))
@@ -507,6 +516,10 @@ def _render_text_metadata_image_sync(
         if max_height and capacity <= PICTURE_GAP:
             raise ValueError("卡片头部超过分页高度")
         lines = []
+        if conversation:
+            lines.extend(_conversation_lines(
+                probe_draw, conversation, fonts, content_width, line_spacing, paragraph_spacing,
+            ))
         for block in blocks or ((text,) if text else ()):
             if isinstance(block, PictureBlock):
                 if block.kind in COVER_KINDS and lines and lines[-1].kind == "title":
@@ -678,7 +691,27 @@ def _draw_page(
         )
     body_y = body_top
     for line in body_lines:
-        if line.pictures:
+        if line.kind in ("chat", "chat_heading", "chat_code"):
+            # 每页首行也标明角色，长回答分页后仍能辨认说话人。
+            if body_y == body_top or line.starts_turn:
+                user = line.label == "用户"
+                label = fonts["label"]
+                color = palette["accent"]
+                badge_width = line.column_width - fonts["body"].size
+                badge_height = label.size + 12
+                draw.rounded_rectangle(
+                    (body_x, body_y - 4, body_x + badge_width, body_y + badge_height - 4),
+                    radius=badge_height // 3, fill=palette["rule"] if user else color,
+                )
+                x = body_x + (badge_width - _text_width(draw, line.label, label)) / 2
+                _draw_text(draw, x, body_y + 2, line.label, label, color if user else palette["card_fill"])
+            heading = line.kind == "chat_heading"
+            x = body_x + line.column_width
+            if line.kind == "chat_code":
+                draw.rectangle((x - 8, body_y, width - body_x, body_y + line.height), fill=palette["rule"])
+            _draw_text(draw, x, body_y + 2, line.text, fonts["section" if heading else "body"],
+                       palette["title"] if heading else palette["body_text"])
+        elif line.pictures:
             _paste_pictures(canvas, line.pictures,
                             (body_x, body_y, width - 2 * body_x, line.height - PICTURE_GAP),
                             line.kind, line.picture_widths, line.picture_crops)
@@ -877,6 +910,54 @@ def _block_text(blocks):
         elif isinstance(block, CommentBlock):
             parts.extend(str(value) for item in block.items for value in item.values())
     return "".join(parts)
+
+
+def _conversation_lines(draw, turns, fonts, width, spacing, paragraph_spacing):
+    """为角色标签预留固定列宽，按原有段落、标题和代码块测量对话。"""
+    body = fonts["body"]
+    column = _text_width(draw, "用户", fonts["label"]) + body.size * 2
+    height = max(_line_height(draw, body, spacing), fonts["label"].size + 12)
+    lines = []
+    for turn in turns:
+        rows = []
+        fence = ""
+        for raw in turn.text.splitlines():
+            value = raw.strip()
+            marker = re.fullmatch(r"(`{3,}|~{3,})(.*)", value)
+            if marker and not fence:
+                fence = marker[1]
+                continue
+            if marker and value.startswith(fence) and not marker[2]:
+                fence = ""
+                continue
+            if not value and not fence:
+                if rows and rows[-1].kind != "blank":
+                    rows.append(_TextLine("", "blank", round(height * paragraph_spacing), paragraph_gap=True))
+                continue
+            heading = not fence and re.match(r"^#{1,6}\s+", value)
+            kind = "chat_code" if fence else "chat_heading" if heading else "chat"
+            font = fonts["section"] if heading else body
+            indent = ""
+            if fence:
+                expanded = raw.expandtabs(4)
+                indent = " " * min(16, len(expanded) - len(expanded.lstrip()))
+            else:
+                value = _clean_inline_markdown(value[heading.end():] if heading else value)
+            available = width - column - _text_width(draw, indent, font) - 8
+            for part in _wrap_text(draw, value, font, available):
+                rows.append(_TextLine(indent + part, kind, height, label=turn.label,
+                                      column_width=column, keep_with_next=bool(heading)))
+        if rows and rows[-1].kind == "blank":
+            rows.pop()
+        if rows:
+            if lines:
+                lines.append(_TextLine("", "separator", body.size * 2))
+            rows[0].starts_turn = True
+            rows[-1].keep_with_next = False
+            lines.extend(rows)
+    if not lines:
+        raise ValueError("对话中没有可绘制的文字")
+    return lines
 
 
 def _comment_lines(draw, block, fonts, width, spacing):

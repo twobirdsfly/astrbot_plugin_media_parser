@@ -1,6 +1,6 @@
 # 平台解析备忘
 
-本文记录当前 32 个平台解析器的链接范围、取数路径、字段来源与处理边界，平台顺序与配置、解析器工厂及本地发现列表一致。内容以代码实现为准；文中的上游接口与页面结构属于平台未公开承诺的协议，历史样本验证不代表其持续可用。使用配置见 [README](../README.md)，公共数据流见 [架构说明](ARCHITECTURE.md)。
+本文记录当前 45 个平台解析器的链接范围、取数路径、字段来源与处理边界，平台顺序与配置、解析器工厂及本地发现列表一致。内容以代码实现为准；文中的上游接口与页面结构属于平台未公开承诺的协议，历史样本验证不代表其持续可用。使用配置见 [README](../README.md)，公共数据流见 [架构说明](ARCHITECTURE.md)。
 
 ## 一、通用约定
 
@@ -926,7 +926,27 @@ NGA 通过 `image_tls_ciphers` 指定 `ECDHE+AESGCM:ECDHE+CHACHA20`，以应对�
 
 Issue 使用 `/repos/{owner}/{repo}/issues/{编号}` 及其 `/comments` 接口，编号为区分大小写的字母数字组合。核验议题归属后读取有限数量的普通评论，保留正文、作者、时间与回复关系。仓库概况不附加评论。
 
-## 二十七、TikTok
+## 二十七、DeepSeek
+
+支持能力：文本 / 公开对话分享。见[链接格式与匿名取数](AI_SHARES.md#deepseek)。
+
+## 二十八、豆包
+
+支持能力：文本 / 公开对话分享。见[链接格式与匿名取数](AI_SHARES.md#doubao)。
+
+## 二十九、Kimi
+
+支持能力：文本 / 公开对话分享。见[链接格式与匿名取数](AI_SHARES.md#kimi)。
+
+## 三十、智谱清言
+
+支持能力：文本 / 公开对话分享。见[链接格式与匿名取数](AI_SHARES.md#chatglm)。
+
+## 三十一、阶跃 AI
+
+支持能力：文本 / 公开对话分享。见[链接格式与匿名取数](AI_SHARES.md#stepfun)。
+
+## 三十二、TikTok
 
 支持能力：视频 / 图片 / 文本 / 热评
 
@@ -961,7 +981,7 @@ tiktok.com / vm.tiktok.com / vt.tiktok.com
 
 请求 `/api/comment/list/`，使用作品 ID 与游标并沿用解析代理，按平台默认顺序展示。
 
-## 二十八、YouTube
+## 三十三、YouTube
 
 支持能力：视频 / 文本 / 热评
 
@@ -998,7 +1018,7 @@ watch / shorts / youtu.be / embed / nocookie embed / v / attribution_link
 
 复用观看页 `ytInitialData` 中的热门或默认评论入口，以及 `ytcfg` 中的 WEB 客户端上下文，请求 `/youtubei/v1/next`。按根列表中的 `commentViewModel` 关联 `commentEntityPayload`，不跟进子回复游标。
 
-## 二十九、Steam
+## 三十四、Steam
 
 支持能力：视频 / 图片 / 文本 / 热评
 
@@ -1065,7 +1085,7 @@ steamcommunity.com/sharedfiles/filedetails/?id={id}&l=schinese
 
 指南与创意工坊物品不额外请求评论接口，只读取详情页已下发的首屏公开评论（按时间倒序，通常最多 10 条），不含点赞数。
 
-## 三十、Twitter/X
+## 三十五、Twitter/X
 
 支持能力：视频 / 图片 / 文本 / 热评
 
@@ -1114,7 +1134,7 @@ GraphQL 响应嵌套较深且路径不固定，解析器递归查找带有 tweet
 
 仅接受 `reply_to_results.rest_id` 与目标推文 ID 一致的直接回复，按 `rest_id` 去重并保留首屏顺序。正文、时间、赞数、作者分别来自 `details.full_text`、`details.created_at_ms`、`counts.favorite_count`、`core.user_results.result`。主推、推荐、子回复及其他会话不进入评论；不跟分页游标，不声明全量或官方热评。页面失败或结构变化只影响评论，保留主推及媒体，取消向上传播。
 
-## 三十一、Pixiv
+## 三十六、Pixiv
 
 支持能力：图片 / 文本 / 热评
 
@@ -1159,7 +1179,7 @@ image_urls = [
 
 请求 `/ajax/illusts/comments/roots`，按 `offset` 分页，保留时间倒序，复用 Cookie 与代理；纯贴纸评论转换为 `[贴纸]`。
 
-## 三十二、GitHub
+## 三十七、GitHub
 
 支持能力：文本 / 图片 / 热评
 
@@ -1179,7 +1199,7 @@ GitHub、GitLab 和 Gitee 启用仓库总结时均先解析默认分支的提交
 
 `全部发送` 输出仓库概况与 README 截图，`仅文本` 跳过浏览器，`仅富媒体` 只发送 README 截图。`proxy.github` 默认关闭，开启后仓库 API 和截图浏览器均使用 `proxy.address`，通过现有 `proxy_url` 字段传递。没有 README 或截图失败时记录媒体跳过原因，保留概况；仅富媒体模式也会显示失败原因。不配置 Cookie 或 Token，匿名接口受 GitHub 频率限制；限流、私有或不存在的仓库返回明确错误，不用截图绕过接口失败。
 
-## 三十三、GitLab
+## 三十八、GitLab
 
 支持能力：文本 / 图片 / 热评
 
@@ -1193,7 +1213,39 @@ GitHub、GitLab 和 Gitee 启用仓库总结时均先解析默认分支的提交
 
 Issue 接入 `/-/issues/{编号}` 以及 Issue 类型的 `/-/work_items/{编号}`，读取 `/api/v4/projects/{项目ID}/issues/{编号}`，核对项目 ID、议题 ID、公开状态与工作项类型。讨论通过匿名 `/api/graphql` 查询，按项目与议题的全局 ID 校验，最多读取 3 页讨论，每个讨论最多 20 条记录，排除系统事件并去重；保留普通顺序，不推断热门或点赞数。仓库概况不附加评论。
 
-## 三十四、维护检查项
+## 三十九、ChatGPT
+
+支持能力：文本 / 公开对话分享。见[链接格式与匿名取数](AI_SHARES.md#chatgpt)。
+
+## 四十、Gemini
+
+支持能力：文本 / 公开对话分享。见[链接格式与匿名取数](AI_SHARES.md#gemini)。
+
+## 四十一、Qwen
+
+支持能力：文本 / 公开对话分享。见[链接格式与匿名取数](AI_SHARES.md#qwen)。
+
+## 四十二、Perplexity
+
+支持能力：文本 / 公开对话分享。见[链接格式与匿名取数](AI_SHARES.md#perplexity)。
+
+## 四十三、Poe
+
+支持能力：文本 / 公开对话分享。见[链接格式与匿名取数](AI_SHARES.md#poe)。
+
+## 四十四、Meta AI
+
+支持能力：文本 / 公开对话分享。见[链接格式与匿名取数](AI_SHARES.md#metaai)。
+
+## 四十五、Mistral Le Chat
+
+支持能力：文本 / 公开对话分享。见[链接格式与匿名取数](AI_SHARES.md#mistral)。
+
+## 四十六、Z.ai
+
+支持能力：文本 / 公开对话分享。见[链接格式与匿名取数](AI_SHARES.md#zai)。
+
+## 四十七、维护检查项
 
 修改平台解析逻辑前，逐项确认：
 

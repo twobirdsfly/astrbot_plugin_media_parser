@@ -9,7 +9,7 @@ from astrbot.api.message_components import File, Image, Plain, Record, Video
 from ..logger import logger
 
 from ..downloader.utils import strip_media_prefixes
-from ..message_text import split_message_text
+from ..message_text import MAX_MESSAGE_TEXT_LENGTH, split_message_text
 from ..metadata_state import largest_size_limited_video_mb, refresh_media_state
 from ..metadata_visibility import text_metadata_field_enabled
 from ..translation.repository_summary import format_repository_summary
@@ -739,6 +739,18 @@ def _build_node_parts_for_link(
         enable_rich_media,
     )
 
+    if metadata.get("conversation") and not metadata.get("error"):
+        text_nodes = []
+        if effective_text_metadata and text_metadata_field_enabled(metadata, "description"):
+            for turn in metadata["conversation"]:
+                prefix = f"【{turn.label}】"
+                text_nodes.extend(
+                    Plain(prefix + part)
+                    for part in split_message_text(turn.text, MAX_MESSAGE_TEXT_LENGTH - len(prefix))
+                )
+        first = text_nodes[0] if text_nodes else None
+        return list(text_nodes), first, [], text_nodes[:1], {}, text_nodes, []
+
     image_nodes: Dict[int, Image] = {}
     media_nodes = build_media_nodes(
         metadata,
@@ -929,17 +941,19 @@ def build_all_nodes(
 
         # 仅分享卡且隐藏全部文字时，封面仍需在绘制阶段获取。
         if link_nodes or (metadata.get("_custom_card") and metadata.get("video_cover_urls")):
+            conversation = metadata.get("conversation", []) if not metadata.get("error") else []
             all_link_nodes.append(link_nodes)
             link_metadata.append(
                 LinkBuildMeta(
                     metadata_index=idx,
+                    conversation=conversation,
                     link_nodes=link_nodes,
                     is_large_media=is_large_media,
                     is_normal=not is_large_media,
                     video_files=link_video_files,
                     temp_files=link_temp_files,
                     metadata_text_node=metadata_text_node,
-                    preserve_order=bool(inline_images),
+                    preserve_order=bool(inline_images or conversation),
                     inline_images=inline_images,
                     image_nodes=image_nodes,
                     separate_gallery_ids=set(),

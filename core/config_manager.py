@@ -45,6 +45,11 @@ from .parser.platform import (
     CsdnParser,
     CnblogsParser,
     GiteeParser,
+    DeepSeekParser,
+    DoubaoParser,
+    KimiParser,
+    ChatGLMParser,
+    StepFunParser,
     TikTokParser,
     YoutubeParser,
     SteamParser,
@@ -52,6 +57,14 @@ from .parser.platform import (
     PixivParser,
     GitHubParser,
     GitLabParser,
+    ChatGPTParser,
+    GeminiParser,
+    QwenParser,
+    PerplexityParser,
+    PoeParser,
+    MetaAIParser,
+    MistralParser,
+    ZAIParser,
 )
 from .summary_types import CATEGORY_LABELS, LINK_TYPES
 from .translation.provider_defs import (
@@ -97,6 +110,11 @@ PARSER_OUTPUT_KEYS = (
     "csdn",
     "cnblogs",
     "gitee",
+    "deepseek",
+    "doubao",
+    "kimi",
+    "chatglm",
+    "stepfun",
     "tiktok",
     "youtube",
     "steam",
@@ -104,6 +122,14 @@ PARSER_OUTPUT_KEYS = (
     "pixiv",
     "github",
     "gitlab",
+    "chatgpt",
+    "gemini",
+    "qwen",
+    "perplexity",
+    "poe",
+    "metaai",
+    "mistral",
+    "zai",
 )
 
 OUTPUT_MODE_DISABLED = "关闭"
@@ -120,6 +146,10 @@ OUTPUT_MODE_FLAGS = {
     OUTPUT_MODE_VIDEO_OR_POST: (True, True),
 }
 
+CONVERSATION_PLATFORMS = frozenset((
+    "deepseek", "doubao", "kimi", "chatglm", "stepfun", "chatgpt", "gemini", "qwen",
+    "perplexity", "poe", "metaai", "mistral", "zai",
+))
 VIDEO_OUTPUT_PLATFORMS = frozenset((
     "bilibili", "douyin", "kuaishou", "acfun", "hongguo", "weibo", "xiaohongshu",
     "xianyu", "toutiao", "xiaoheihe", "xueqiu", "wechat", "tieba", "hupu", "douban",
@@ -129,7 +159,9 @@ TEXT_FIELDS = ("title", "author", "timestamp", "original_link", "body", "summary
 PROXY_DEFAULTS = {"font": False, "xiaoheihe_video": True, "tiktok": False, "youtube": True,
                   "steam.parse": False, "steam.image": True, "steam.video": True,
                   "twitter.parse": False, "twitter.image": True, "twitter.video": True,
-                  "pixiv": False, "github": False}
+                  "pixiv": False, "github": False,
+                  "chatgpt": False, "gemini": False, "qwen": False,
+                  "perplexity": False, "poe": False, "metaai": False, "mistral": False, "zai": False}
 
 
 def _selection(config: dict, key: str, default=()) -> set:
@@ -556,6 +588,14 @@ class ProxyConfig:
     twitter_use_video_proxy: bool = True
     pixiv_use_proxy: bool = False
     github_use_proxy: bool = False
+    chatgpt_use_proxy: bool = False
+    gemini_use_proxy: bool = False
+    qwen_use_proxy: bool = False
+    perplexity_use_proxy: bool = False
+    poe_use_proxy: bool = False
+    metaai_use_proxy: bool = False
+    mistral_use_proxy: bool = False
+    zai_use_proxy: bool = False
 
     def font_proxy_url(self) -> str:
         """返回字体补全使用的代理地址，未启用时返回空字符串。"""
@@ -721,7 +761,7 @@ class ConfigManager:
             logger.warning("parsers 配置存在但不是对象，已安全关闭全部解析器")
             parsers_raw = {"text_platforms": [], "media_platforms": []}
         text = _selection(parsers_raw, "text_platforms", PARSER_OUTPUT_KEYS)
-        media = _selection(parsers_raw, "media_platforms", PARSER_OUTPUT_KEYS)
+        media = _selection(parsers_raw, "media_platforms", PARSER_OUTPUT_KEYS) - CONVERSATION_PLATFORMS
         video_only = _selection(parsers_raw, "video_without_text")
         modes = {}
         for key in PARSER_OUTPUT_KEYS:
@@ -766,6 +806,11 @@ class ConfigManager:
         self._enable_csdn = self._parser_enabled("csdn")
         self._enable_cnblogs = self._parser_enabled("cnblogs")
         self._enable_gitee = self._parser_enabled("gitee")
+        self._enable_deepseek = self._parser_enabled("deepseek")
+        self._enable_doubao = self._parser_enabled("doubao")
+        self._enable_kimi = self._parser_enabled("kimi")
+        self._enable_chatglm = self._parser_enabled("chatglm")
+        self._enable_stepfun = self._parser_enabled("stepfun")
         self._enable_tiktok = self._parser_enabled("tiktok")
         self._enable_youtube = self._parser_enabled("youtube")
         self._enable_steam = self._parser_enabled("steam")
@@ -773,6 +818,14 @@ class ConfigManager:
         self._enable_pixiv = self._parser_enabled("pixiv")
         self._enable_github = self._parser_enabled("github")
         self._enable_gitlab = self._parser_enabled("gitlab")
+        self._enable_chatgpt = self._parser_enabled("chatgpt")
+        self._enable_gemini = self._parser_enabled("gemini")
+        self._enable_qwen = self._parser_enabled("qwen")
+        self._enable_perplexity = self._parser_enabled("perplexity")
+        self._enable_poe = self._parser_enabled("poe")
+        self._enable_metaai = self._parser_enabled("metaai")
+        self._enable_mistral = self._parser_enabled("mistral")
+        self._enable_zai = self._parser_enabled("zai")
 
         # --- message ---
         message_raw = self._as_dict(config.get("message"))
@@ -1291,6 +1344,14 @@ class ConfigManager:
             twitter_use_video_proxy="twitter.video" in uses,
             pixiv_use_proxy="pixiv" in uses,
             github_use_proxy="github" in uses,
+            chatgpt_use_proxy="chatgpt" in uses,
+            gemini_use_proxy="gemini" in uses,
+            qwen_use_proxy="qwen" in uses,
+            perplexity_use_proxy="perplexity" in uses,
+            poe_use_proxy="poe" in uses,
+            metaai_use_proxy="metaai" in uses,
+            mistral_use_proxy="mistral" in uses,
+            zai_use_proxy="zai" in uses,
         )
 
         # --- admin ---
@@ -1521,6 +1582,16 @@ class ConfigManager:
             parsers.append(
                 self._parser(GiteeParser, hot_comment_count=hot_comment_counts["gitee"], repository_summary=summarize("gitee"))
             )
+        if self._enable_deepseek:
+            parsers.append(self._parser(DeepSeekParser))
+        if self._enable_doubao:
+            parsers.append(self._parser(DoubaoParser))
+        if self._enable_kimi:
+            parsers.append(self._parser(KimiParser))
+        if self._enable_chatglm:
+            parsers.append(self._parser(ChatGLMParser))
+        if self._enable_stepfun:
+            parsers.append(self._parser(StepFunParser))
         if self._enable_tiktok:
             parsers.append(
                 self._parser(
@@ -1586,6 +1657,38 @@ class ConfigManager:
             parsers.append(
                 self._parser(GitLabParser, hot_comment_count=hot_comment_counts["gitlab"], repository_summary=summarize("gitlab"))
             )
+        if self._enable_chatgpt:
+            parsers.append(self._parser(
+                ChatGPTParser, proxy_url=proxy_addr if self.proxy.chatgpt_use_proxy else None,
+            ))
+        if self._enable_gemini:
+            parsers.append(self._parser(
+                GeminiParser, proxy_url=proxy_addr if self.proxy.gemini_use_proxy else None,
+            ))
+        if self._enable_qwen:
+            parsers.append(self._parser(
+                QwenParser, proxy_url=proxy_addr if self.proxy.qwen_use_proxy else None,
+            ))
+        if self._enable_perplexity:
+            parsers.append(self._parser(
+                PerplexityParser, proxy_url=proxy_addr if self.proxy.perplexity_use_proxy else None,
+            ))
+        if self._enable_poe:
+            parsers.append(self._parser(
+                PoeParser, proxy_url=proxy_addr if self.proxy.poe_use_proxy else None,
+            ))
+        if self._enable_metaai:
+            parsers.append(self._parser(
+                MetaAIParser, proxy_url=proxy_addr if self.proxy.metaai_use_proxy else None,
+            ))
+        if self._enable_mistral:
+            parsers.append(self._parser(
+                MistralParser, proxy_url=proxy_addr if self.proxy.mistral_use_proxy else None,
+            ))
+        if self._enable_zai:
+            parsers.append(self._parser(
+                ZAIParser, proxy_url=proxy_addr if self.proxy.zai_use_proxy else None,
+            ))
         return parsers
 
     # ── 静态辅助 ────────────────────────────────────────
@@ -1598,7 +1701,9 @@ class ConfigManager:
         if any(key in parsers for key in PARSER_OUTPUT_KEYS):
             modes = cls._parse_parser_outputs(parsers)
             parsers.setdefault("text_platforms", [k for k, v in modes.items() if OUTPUT_MODE_FLAGS[v][0]])
-            parsers.setdefault("media_platforms", [k for k, v in modes.items() if OUTPUT_MODE_FLAGS[v][1]])
+            parsers.setdefault("media_platforms", [
+                k for k, v in modes.items() if OUTPUT_MODE_FLAGS[v][1] and k not in CONVERSATION_PLATFORMS
+            ])
             parsers.setdefault("video_without_text", [k for k, v in modes.items() if v == OUTPUT_MODE_VIDEO_OR_POST])
             for key in (*PARSER_OUTPUT_KEYS, "show_platforms"):
                 parsers.pop(key, None)

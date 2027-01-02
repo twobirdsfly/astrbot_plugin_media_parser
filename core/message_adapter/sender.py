@@ -408,12 +408,21 @@ class MessageSender:
                     content, sender_name, sender_id, forward_text_length
                 ))
             for link_idx, (link_nodes, meta) in enumerate(normal_link_nodes):
-                for content in self._message_contents(
-                    link_nodes, bool(meta.get("preserve_order")), image_send_mode, meta.get("separate_gallery_ids")
-                ):
-                    flat_nodes.extend(self._build_forward_nodes(
-                        content, sender_name, sender_id, forward_text_length
-                    ))
+                turns = meta.get("conversation")
+                if turns:
+                    # 按原发言重新分片，转发节点用角色昵称代替逐条发送的前缀。
+                    for turn in turns:
+                        identity = "1" if turn.role == "user" else "2"
+                        flat_nodes.extend(self._build_forward_nodes(
+                            [Plain(turn.text)], turn.label, identity, forward_text_length
+                        ))
+                else:
+                    for content in self._message_contents(
+                        link_nodes, bool(meta.get("preserve_order")), image_send_mode, meta.get("separate_gallery_ids")
+                    ):
+                        flat_nodes.extend(self._build_forward_nodes(
+                            content, sender_name, sender_id, forward_text_length
+                        ))
                 if link_idx < len(normal_link_nodes) - 1:
                     flat_nodes.extend(self._build_forward_nodes(
                         [Plain(separator)], sender_name, sender_id, forward_text_length

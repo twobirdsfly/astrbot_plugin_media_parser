@@ -2,6 +2,18 @@
 from typing import TypedDict, NamedTuple, List, Dict, Optional, Any
 
 
+class ChatTurn(NamedTuple):
+    """一条公开发言，角色只取用户或助手。"""
+
+    role: str
+    text: str
+
+    @property
+    def label(self) -> str:
+        """返回发送和绘图共用的角色名。"""
+        return "用户" if self.role == "user" else "AI"
+
+
 class MediaMetadata(TypedDict, total=False):
     """从解析到下载全流程流转的媒体元数据。
 
@@ -18,6 +30,7 @@ class MediaMetadata(TypedDict, total=False):
     published_at: str
     author: str
     desc: str
+    conversation: List[ChatTurn]
     # 正文块：{"type": "text", "text": 文字} 或 {"type": "image", "index": image_urls 下标}，
     # 按原文顺序覆盖 desc 的全部内容，仅在能识别配图位置时提供。
     content_blocks: List[Dict[str, Any]]
@@ -123,6 +136,7 @@ class MediaMetadata(TypedDict, total=False):
 class LinkBuildMeta(TypedDict):
     """node_builder 为每条链接构建的辅助元数据，用于发送阶段。"""
     metadata_index: int
+    conversation: List[ChatTurn]
     link_nodes: List[Any]
     is_large_media: bool
     is_normal: bool

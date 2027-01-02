@@ -8,7 +8,7 @@
 
 本项目是 AstrBot 流媒体平台链接解析插件。插件监听消息事件，识别可解析平台链接，调用对应平台解析器提取文本元数据和媒体候选 URL，再按缓存目录能力与媒体类型决定 `local/direct/skip` 发送模式，最终构建 AstrBot 消息节点并完成清理。
 
-当前注册 32 个平台解析器，按项目约定顺序列出：
+当前注册 45 个平台解析器，按项目约定顺序列出。
 
 - B站：支持 视频 / 图片 / 文本 / 热评；覆盖普通视频、番剧、动态 / opus，支持 Cookie 增强和扫码登录运行时。
 - 抖音：支持 视频 / 图片 / 音频 / 文本 / 热评；覆盖短链、视频、图集和 slides 多分段分享页，可配置是否单独发送图集背景音乐，使用配乐的动图优先合入背景音乐。
@@ -35,6 +35,11 @@
 - CSDN：支持 图片 / 文本 / 热评；从文章页读取公开正文，付费文章只展示匿名可见预览，评论保留普通顺序。
 - 博客园：支持 图片 / 文本；仅提取公开博客文章正文，不请求需要登录的评论。
 - Gitee：支持 文本 / 图片 / 热评；官方匿名接口读取公开仓库概况和 Issue，仓库可发送 README 截图，评论只适用于 Issue。
+- DeepSeek · 文本 / 公开对话分享
+- 豆包 · 文本 / 公开对话分享
+- Kimi · 文本 / 公开对话分享
+- 智谱清言 · 文本 / 公开对话分享
+- 阶跃 AI · 文本 / 公开对话分享
 - TikTok：支持 视频 / 图片 / 文本 / 热评；覆盖短链、视频和图集作品页，使用独立解析器和代理开关。
 - YouTube：支持 视频 / 文本 / 热评；覆盖 `watch`、`shorts`、`youtu.be`、`embed` 等单视频链接，通过内置播放器接口获取短时效直链。
 - Steam：支持 视频 / 图片 / 文本 / 热评；通过 Steam `appdetails` 接口解析游戏页，可选委托小黑盒完整游戏路径补充统计信息；指南与创意工坊物品、合集从社区详情页读取正文、预览图与首屏评论。
@@ -42,6 +47,14 @@
 - Pixiv：支持 图片 / 文本 / 热评；覆盖插画和漫画作品页、多页原图候选、Cookie 访问限制与解析/图片代理。
 - GitHub：支持 文本 / 图片 / 热评；官方匿名接口读取公开仓库概况和指定 Issue，仓库可发送 README 截图，普通评论仅适用于 Issue。
 - GitLab：支持 文本 / 图片 / 热评；匿名接口读取 gitlab.com 公开项目概况和 Issue，仓库可发送 README 截图，讨论只适用于 Issue。
+- ChatGPT · 文本 / 公开对话分享
+- Gemini · 文本 / 公开对话分享
+- Qwen · 文本 / 公开对话分享
+- Perplexity · 文本 / 公开对话分享
+- Poe · 文本 / 公开对话分享
+- Meta AI · 文本 / 公开对话分享
+- Mistral Le Chat · 文本 / 公开对话分享
+- Z.ai · 文本 / 公开对话分享
 
 ### 1.2 核心模块结构
 
@@ -114,13 +127,26 @@ astrbot_plugin_media_parser/
     │       ├── csdn.py              # CSDN 文章图文、公开预览与普通评论
     │       ├── cnblogs.py           # 博客园公开文章图文
     │       ├── gitee.py             # Gitee 仓库概况、Issue 与评论
+    │       ├── deepseek.py          # DeepSeek 公开对话
+    │       ├── doubao.py            # 豆包 公开对话
+    │       ├── kimi.py              # Kimi 公开对话
+    │       ├── chatglm.py           # 智谱清言公开对话
+    │       ├── stepfun.py           # 阶跃 AI 公开对话
     │       ├── tiktok.py            # TikTok 视频/图集解析器
     │       ├── youtube.py           # YouTube 视频解析器
     │       ├── steam.py             # Steam 游戏页、指南与创意工坊解析器
     │       ├── twitter.py           # Twitter/X 解析器（FxTwitter + vxTwitter + Guest GraphQL）
     │       ├── pixiv.py             # Pixiv 插画/漫画解析器
     │       ├── github.py            # GitHub 公开仓库概况解析器
-    │       └── gitlab.py            # GitLab 仓库概况、Issue 与讨论
+    │       ├── gitlab.py            # GitLab 仓库概况、Issue 与讨论
+    │       ├── chatgpt.py           # ChatGPT 公开对话
+    │       ├── gemini.py            # Gemini 公开对话
+    │       ├── qwen.py              # Qwen 公开对话
+    │       ├── perplexity.py        # Perplexity 公开对话
+    │       ├── poe.py               # Poe 公开对话
+    │       ├── metaai.py            # Meta AI 公开对话
+    │       ├── mistral.py           # Mistral Le Chat 公开对话
+    │       └── zai.py               # Z.ai 公开对话
     ├── downloader/
     │   ├── manager.py               # DownloadManager，媒体模式决策与下载调度
     │   ├── router.py                # 下载路由：dash/m3u8/image/video/range
@@ -178,6 +204,8 @@ astrbot_plugin_media_parser/
 `parsers.text_platforms`、`parsers.media_platforms` 决定各平台发哪些内容，`parsers.video_without_text` 对同时勾选两者的平台启用视频直发。
 
 `translation.summary_categories` 与 `translation.summary_exclusions` 决定总结范围。仓库按固定提交收集和验证有限摘录；其他链接在下载阶段结束后按正文、评论和正文图生成摘要，汇入消息与归档。
+
+公开对话用 `MediaMetadata.conversation` 保存有序的 `ChatTurn(role, text)`。解析管理器只接受非空的用户和助手发言。对话遵循正文可见性，独立于普通简介、总结和翻译。节点构建阶段为每个文字分片预留角色前缀长度，并在 `LinkBuildMeta` 中保留原始发言。合并转发按原发言和转发长度重新分片，分别使用两个固定模拟身份。图片模式按链接原位绘制，分页后在页首重复当前角色。只有绘制成功才从发送队列移除原发言，绘制失败仍可逐条发送或合并转发。详见[对话分享核查](AI_SHARES.md)。
 
 Gitee、GitHub 和 GitLab 的仓库根结果提供文本概况以及 `readme_url` / `readme_selector` 截图请求；选择器由各平台模块维护，`ParserManager` 校验目标与当前规范仓库地址一致。`仅文本` 不启动浏览器，`仅富媒体` 只发送 README 截图。仓库概况及 Issue 正文仍复用文本元数据可见性、长度限制和图片渲染链路。Gitee、GitHub、GitLab 的评论开关仅作用于 Issue，Issue 不请求 README；未知赞数省略。
 

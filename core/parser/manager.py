@@ -9,7 +9,7 @@ import aiohttp
 
 from ..logger import logger
 
-from ..types import MediaMetadata
+from ..types import ChatTurn, MediaMetadata
 from .platform.base import BaseVideoParser
 from .router import LinkRouter
 from .utils import SkipParse
@@ -56,6 +56,7 @@ _PARSER_SPECIAL_FIELDS = frozenset(
         "audio_headers",
         "audio_urls",
         "content_blocks",
+        "conversation",
         "hot_comments",
         "image_headers",
         "image_urls",
@@ -243,6 +244,13 @@ class ParserManager:
         metadata["source_url"] = url
         metadata["platform"] = platform
         metadata["parser_name"] = parser.name
+        if "conversation" in metadata:
+            turns = metadata["conversation"]
+            if not isinstance(turns, list) or not turns or any(
+                not isinstance(turn, ChatTurn) or turn.role not in ("user", "assistant")
+                or not isinstance(turn.text, str) or not turn.text.strip() for turn in turns
+            ):
+                raise ValueError("对话必须由带角色的非空文本发言组成")
         metadata["video_urls"] = self._validate_url_groups(
             "video_urls", metadata.get("video_urls", [])
         )
