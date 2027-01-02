@@ -1,0 +1,14 @@
+{
+  "manifest_version": 3,
+  "name": "B 站播放优先 UPOS CDN",
+  "version": "1.0.0",
+  "minimum_chrome_version": "111",
+  "description": "将 B 站为同一音视频轨道下发的 UPOS 地址排在前面，保留其他地址供播放器回退。",
+  "content_scripts": [{
+    "matches": ["https://www.bilibili.com/*", "https://player.bilibili.com/*"],
+    "js": ["prefer-cdn.js"],
+    "run_at": "document_start",
+    "world": "MAIN",
+    "all_frames": true
+  }]
+}
