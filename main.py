@@ -4,22 +4,49 @@ import asyncio
 import copy
 import tempfile
 import uuid
+from contextlib import nullcontext
+from dataclasses import replace
 from pathlib import Path
 from random import choice
-from typing import Any, Dict, Optional
+from typing import TYPE_CHECKING, Any, Dict, Optional
 
 import aiohttp
-
-from .core.logger import logger
 
 from astrbot.api.event import filter, AstrMessageEvent
 from astrbot.api.message_components import Image, Plain, Reply
 from astrbot.api.star import Context, Star, register
 from astrbot.core.star.filter.event_message_type import EventMessageType
 
-from .core.parser import ParserManager
-from .core.parser.utils import extract_url_from_card_data
+from .core.logger import logger
+
+from .core.config_manager import ConfigManager, ReactionMessageConfig
+from .core.constants import Config
 from .core.downloader import DownloadManager
+from .core.group_settings import GroupSettings, MessageScope, group_key
+from .core.interaction.platform.bilibili import BilibiliAdminCookieAssistManager
+from .core.message_adapter.archive_builder import (
+    ArchiveSizeLimitError,
+    build_zip_archive,
+    cleanup_expired_zip_workspaces,
+    cleanup_zip_archive,
+)
+from .core.message_adapter.body_links import collect_body_links
+from .core.message_adapter.node_builder import (
+    build_all_nodes,
+    build_text_node,
+    build_translation_nodes_for_all,
+    collect_text_metadata,
+    summarize_node_counts,
+    strip_text_metadata_nodes,
+)
+from .core.message_adapter.rich_card import build_card_content, comment_node_blocks, text_card_blocks
+from .core.message_adapter.sender import MessageDeliveryError, MessageSender
+from .core.message_adapter.shared_images import SharedImageDelivery
+from .core.message_adapter.text_renderer import ensure_render_fonts, render_text_metadata_images
+from .core.metadata_visibility import text_metadata_field_enabled
+from .core.parser import ParserManager
+from .core.parser.platform.steam import fetch_developer_profile
+from .core.parser.utils import extract_url_from_card_data
 from .core.storage import (
     cleanup_expired_marked_in,
     cleanup_files,
@@ -30,33 +57,14 @@ from .core.storage import (
     register_files_with_token_service,
 )
 from .core.storage.original_images import OriginalImages
-from .core.constants import Config
-from .core.metadata_visibility import text_metadata_field_enabled
-from .core.parser.platform.steam import fetch_developer_profile
-from .core.message_adapter.body_links import collect_body_links
-from .core.message_adapter.rich_card import build_card_content, comment_node_blocks, text_card_blocks
-from .core.message_adapter.sender import MessageDeliveryError, MessageSender
-from .core.message_adapter.shared_images import SharedImageDelivery
-from .core.message_adapter.node_builder import (
-    build_all_nodes,
-    build_text_node,
-    build_translation_nodes_for_all,
-    collect_text_metadata,
-    summarize_node_counts,
-    strip_text_metadata_nodes,
-)
-from .core.message_adapter.text_renderer import ensure_render_fonts, render_text_metadata_images
-from .core.message_adapter.archive_builder import (
-    ArchiveSizeLimitError,
-    build_zip_archive,
-    cleanup_expired_zip_workspaces,
-    cleanup_zip_archive,
-)
-from .core.translation.content_summary import ContentSummarizer
 from .core.translation import MetadataTranslator
+from .core.translation.content_summary import ContentSummarizer
 from .core.translation.repository_summary import RepositorySummarizer
-from .core.config_manager import ConfigManager
-from .core.interaction.platform.bilibili import BilibiliAdminCookieAssistManager
+from .core.types import MediaMetadata
+from .core.webui import SettingsWebUI
+
+if TYPE_CHECKING:
+    from astrbot.core.config.astrbot_config import AstrBotConfig
 
 
 # 宿主先导入插件，再按新 Schema 清理旧字段。只处理宿主插件目录中的本插件配置。
@@ -74,16 +82,13 @@ if _plugin_directory.parent.name in {"plugins", "reserved_plugins"}:
     "1.17.5",
 )
 class VideoParserPlugin(Star):
-    def __init__(self, context: Context, config: dict):
+    def __init__(self, context: Context, config: "AstrBotConfig"):
         super().__init__(context)
         self.logger = logger
 
-        self.config_manager = ConfigManager(config)
-        cfg = self.config_manager
-
-        parsers = cfg.create_parsers()
-        self.parser_manager = ParserManager(parsers)
-        self.bilibili_parser = cfg.bilibili_parser
+        self.config_manager = cfg = ConfigManager(config)
+        self.settings = GroupSettings(config, MessageScope(cfg, ParserManager(cfg.create_parsers())))
+        self.webui = SettingsWebUI(context, self.settings)
         self._bilibili_search_session: Optional[aiohttp.ClientSession] = None
         self.metadata_translator = MetadataTranslator(
             cfg.translation,
@@ -91,9 +96,6 @@ class VideoParserPlugin(Star):
         )
         self.content_summarizer = ContentSummarizer(self.metadata_translator)
         self.repository_summarizer = RepositorySummarizer(self.metadata_translator)
-        self.bilibili_auth_runtime = (
-            self.bilibili_parser.get_auth_runtime() if self.bilibili_parser else None
-        )
 
         self.download_manager = DownloadManager(
             max_video_size_mb=cfg.download.max_video_size_mb,
@@ -136,9 +138,10 @@ class VideoParserPlugin(Star):
         self._start_expired_cache_cleanup()
 
     async def initialize(self) -> None:
-        """仅启用文本图片时准备本地字体，必要时补全默认资源。"""
+        """注册设置页面接口，并按需准备默认字体。"""
+        self.webui.register()
         text_metadata = self.config_manager.message.text_metadata
-        if not text_metadata.render_to_image:
+        if not text_metadata.render_to_image and not self.config_manager.parser_output.card_platforms:
             return
         try:
             await ensure_render_fonts(
@@ -153,6 +156,7 @@ class VideoParserPlugin(Star):
             )
 
     async def terminate(self) -> None:
+        self.webui.unregister()
         reaction_tasks = list(self._reaction_tasks)
         for task in reaction_tasks:
             task.cancel()
@@ -169,10 +173,10 @@ class VideoParserPlugin(Star):
 
     # ── 内部辅助 ────────────────────────────────────────
 
-    def _trigger_bilibili_cookie_assist_if_needed(self):
-        if not self.bilibili_parser:
+    def _trigger_bilibili_cookie_assist_if_needed(self, cfg: ConfigManager) -> None:
+        if not cfg.bilibili_parser:
             return
-        reason = self.bilibili_parser.consume_assist_request()
+        reason = cfg.bilibili_parser.consume_assist_request()
         if not reason:
             return
         self.admin_cookie_assist.trigger_assist_request(reason)
@@ -320,20 +324,21 @@ class VideoParserPlugin(Star):
             return []
 
     async def _try_extract_qqofficial_bilibili_links(
-        self, event: AstrMessageEvent
+        self, event: AstrMessageEvent, scope: MessageScope
     ) -> list:
         """从无链接的 QQ 官方 B 站卡片中按标题搜索视频。
 
         Args:
             event: 已通过入口权限检查且未提取到链接的消息事件。
+            scope: 本次消息的有效配置和解析器。
 
         Returns:
             唯一同名视频对应的链接与解析器列表，无法匹配时为空列表。
         """
-        cfg = self.config_manager
+        cfg = scope.config
         if (
             event.get_platform_name() not in {"qq_official", "qq_official_webhook"}
-            or self.bilibili_parser is None
+            or cfg.bilibili_parser is None
             or not cfg.parser_output.controller_has_any_output("bilibili")
             or not cfg.trigger.should_parse(event.message_str or "")
         ):
@@ -371,15 +376,15 @@ class VideoParserPlugin(Star):
                 timeout=aiohttp.ClientTimeout(total=15),
                 cookie_jar=aiohttp.DummyCookieJar(),
             )
-        url = await self.bilibili_parser.search_video_by_title(
+        url = await cfg.bilibili_parser.search_video_by_title(
             title.strip(), self._bilibili_search_session
         )
         if not url:
             return []
         self.logger.debug(f"QQ官方B站卡片按标题搜索匹配: {title} -> {url}")
-        return self._filter_links_by_output(self.parser_manager.extract_all_links(url))
+        return self._filter_links_by_output(scope.parsers.extract_all_links(url), cfg)
 
-    def _try_extract_reply_links(self, event: AstrMessageEvent):
+    def _try_extract_reply_links(self, event: AstrMessageEvent, parsers: ParserManager):
         messages = event.get_messages()
         if not messages:
             return [], ""
@@ -403,7 +408,7 @@ class VideoParserPlugin(Star):
                 if card_url:
                     sources.append(card_url)
 
-        links = self.parser_manager.extract_all_links("\n".join(sources))
+        links = parsers.extract_all_links("\n".join(sources))
         if links:
             return links, reply_message_id
 
@@ -428,9 +433,8 @@ class VideoParserPlugin(Star):
             for field_name, metadata_key in candidates
         )
 
-    def _filter_links_by_output(self, links_with_parser):
+    def _filter_links_by_output(self, links_with_parser, cfg: ConfigManager):
         """过滤掉当前配置下不会产生任何输出的控制器链接。"""
-        cfg = self.config_manager
         filtered = []
         for link, parser in links_with_parser:
             parser_name = getattr(parser, "name", "")
@@ -442,16 +446,25 @@ class VideoParserPlugin(Star):
                 )
         return filtered
 
-    def _apply_output_flags(self, metadata_list) -> None:
+    def _apply_output_flags(self, metadata_list, cfg: Optional[ConfigManager] = None) -> None:
         """将每条解析结果的有效输出开关写入 metadata。"""
+        cfg = cfg or self.config_manager
         for metadata in metadata_list:
             text_enabled, rich_enabled = (
-                self.config_manager.parser_output.output_for_metadata(metadata)
+                cfg.parser_output.output_for_metadata(metadata)
             )
             metadata["_enable_text_metadata"] = text_enabled
             metadata["_enable_rich_media"] = rich_enabled
+            platform = cfg.parser_output.platform_for_metadata(metadata)
+            card = text_enabled and platform in cfg.parser_output.card_platforms
+            metadata["_platform_card"] = card
+            metadata["_render_to_image"] = card or (
+                text_enabled and cfg.message.text_metadata.render_to_image
+                and platform not in cfg.parser_output.plain_platforms
+            )
+            metadata["_send_original_images"] = card and platform in cfg.parser_output.card_original_images
             metadata["_text_metadata_fields"] = (
-                self.config_manager.message.text_metadata.visibility()
+                cfg.message.text_metadata.visibility()
             )
 
     @staticmethod
@@ -644,9 +657,11 @@ class VideoParserPlugin(Star):
 
     async def _render_link_card(
         self, link, metadata, translations, session, build_result, cfg, sender, prefer_local_images=False,
-    ) -> bool:
-        """整条结果成功绘制后再替换其节点，并让每一页关联相同的原图集合。"""
+    ) -> Optional[bool]:
+        """绘制成功后替换节点，返回是否登记文件，无可绘制内容时返回空值。"""
         settings = cfg.message.text_metadata
+        if metadata.get("_platform_card"):
+            settings = replace(settings, render_to_image=True, render_layout="分享卡")
         appid = metadata.get("steam_developer_appid")
         if (appid and settings.render_layout == "分享卡" and not metadata.get("author_avatar_url")
                 and text_metadata_field_enabled(metadata, "author")):
@@ -673,7 +688,7 @@ class VideoParserPlugin(Star):
             metadata, link, settings, cfg.download.max_video_size_mb, translations, fetch_picture,
         )
         if not content.blocks and content.header and not (content.header.author or content.header.timestamp):
-            return False
+            return None
         embedded = []
         links = []
         if (content.header and sender and sender.originals and settings.link_keyword
@@ -699,7 +714,15 @@ class VideoParserPlugin(Star):
                 sender.page_tokens[page.file] = token
 
         remaining = [node for node in link["link_nodes"] if id(node) not in content.consumed]
-        if content.header and not link["inline_images"]:
+        if metadata.get("_platform_card"):
+            # 配图可能已经嵌入正文，按原始索引重新组装，不能重复追加剩余图集。
+            images = link["image_nodes"]
+            image_ids = {id(node) for node in images.values()}
+            remaining = [node for node in remaining if id(node) not in image_ids]
+            if metadata.get("_send_original_images"):
+                remaining = [*(images[index] for index in sorted(images)), *remaining]
+                link["separate_gallery_ids"] = image_ids
+        elif content.header and not link["inline_images"]:
             # 单独输出的原图与卡片分页分别分组，保持各自的阅读顺序。
             link["separate_gallery_ids"] = {
                 id(node) for node in link["image_nodes"].values() if id(node) not in content.consumed
@@ -726,17 +749,33 @@ class VideoParserPlugin(Star):
         Returns:
             合并渲染图片的路径或 Token URL（按页排列），以及是否登记了文件 Token。
         """
-        if not getattr(cfg.message.text_metadata, "render_to_image", False):
+        default_render = getattr(cfg.message.text_metadata, "render_to_image", False)
+
+        def should_render(index: int) -> bool:
+            if index >= len(metadata_list):
+                return default_render
+            return metadata_list[index].get("_render_to_image", default_render)
+
+        if not default_render and not any(should_render(i) for i in range(len(metadata_list))):
             return [], False
 
+        # 同一条消息可包含普通文字、默认版式与独立分享卡，翻译也按原链接筛选。
+        rendered_translations = [
+            nodes for index, nodes in enumerate(translation_nodes or []) if should_render(index)
+        ]
         separate = getattr(cfg.message.text_metadata, "render_separate_sections", False)
         relay_registered = False
         comments = {}
         for link_meta in build_result.link_metadata:
             idx = link_meta.get("metadata_index", 0)
+            if not should_render(idx):
+                continue
             metadata = metadata_list[idx] if metadata_list else {}
             comments.update(comment_node_blocks(link_meta, metadata))
-            share = getattr(cfg.message.text_metadata, "render_layout", "文字卡") == "分享卡"
+            share = (
+                metadata.get("_platform_card")
+                or getattr(cfg.message.text_metadata, "render_layout", "文字卡") == "分享卡"
+            )
             if (metadata and not metadata.get("error") and metadata.get("_enable_text_metadata", True)
                     and (share or link_meta.get("inline_images"))):
                 translations = translation_nodes[idx] if idx < len(translation_nodes or []) else []
@@ -744,11 +783,17 @@ class VideoParserPlugin(Star):
                     registered = await self._render_link_card(
                         link_meta, metadata, translations, session, build_result, cfg, sender, prefer_local_images,
                     )
-                    relay_registered = relay_registered or registered
-                    if not separate:
-                        continue
+                    if registered is not None:
+                        relay_registered = relay_registered or registered
+                        if not separate:
+                            continue
                 except (ImportError, OSError, RuntimeError, ValueError, asyncio.TimeoutError) as exc:
-                    self.logger.warning(f"图文渲染失败，保留配图并使用文字版式：{exc}")
+                    self.logger.warning(f"图文渲染失败，使用文字版式：{exc}")
+                if metadata.get("_platform_card") and not metadata.get("_send_original_images"):
+                    # 即使卡片渲染失败，也不将未选中的原图单独发送。
+                    image_ids = {id(node) for node in link_meta["image_nodes"].values()}
+                    nodes = link_meta["link_nodes"]
+                    nodes[:] = [node for node in nodes if id(node) not in image_ids]
             if not separate and not link_meta.get("preserve_order"):
                 continue
             if await self._render_nodes_in_place(
@@ -762,17 +807,18 @@ class VideoParserPlugin(Star):
             ):
                 relay_registered = True
         if separate:
-            for nodes in translation_nodes or []:
+            for nodes in rendered_translations:
                 if await self._render_nodes_in_place(nodes, build_result, cfg, prefer_local_images=prefer_local_images):
                     relay_registered = True
             return [], relay_registered
 
         combined_metadata = [
-            meta for meta in build_result.link_metadata if not meta.get("preserve_order")
+            meta for meta in build_result.link_metadata
+            if should_render(meta.get("metadata_index", 0)) and not meta.get("preserve_order")
         ]
         combined_nodes = [meta["link_nodes"] for meta in combined_metadata]
         try:
-            rendered_paths = await self._render_text_groups([*combined_nodes, *(translation_nodes or [])], cfg, comments)
+            rendered_paths = await self._render_text_groups([*combined_nodes, *rendered_translations], cfg, comments)
         except (
             ImportError,
             OSError,
@@ -786,7 +832,7 @@ class VideoParserPlugin(Star):
         if not rendered_paths:
             return [], relay_registered
         build_result.temp_files.extend(rendered_paths)
-        strip_text_metadata_nodes(combined_nodes, translation_nodes)
+        strip_text_metadata_nodes(combined_nodes, rendered_translations)
         for metadata in combined_metadata:
             metadata["metadata_text_node"] = None
         self.logger.debug(f"文本元数据已渲染为图片: {rendered_paths}")
@@ -816,7 +862,7 @@ class VideoParserPlugin(Star):
         if not text_enabled:
             # 仅富媒体且没有媒体地址时，仍可能有需要发送的访问或失败提示。
             return rich_enabled and build_text_node(metadata, enable_text_metadata=False) is not None
-        if metadata.get("repository_snapshot") and self.config_manager.message.text_metadata.show_summary:
+        if metadata.get("repository_snapshot") and text_metadata_field_enabled(metadata, "summary"):
             return True
         return self.content_summarizer.selected_type(metadata) is not None
 
@@ -867,9 +913,8 @@ class VideoParserPlugin(Star):
                 return message_id
         return None
 
-    async def _send_reaction_emoji(self, event: AstrMessageEvent) -> None:
+    async def _send_reaction_emoji(self, event: AstrMessageEvent, reaction: ReactionMessageConfig) -> None:
         """对开始处理的 OneBot 群消息添加表情，失败时继续解析。"""
-        reaction = self.config_manager.message.reaction
         if (
             not reaction.enabled
             or not reaction.emoji_ids
@@ -928,10 +973,6 @@ class VideoParserPlugin(Star):
         link: str,
     ) -> bool:
         """为一个已接受的解析链接发送开场语。"""
-        if not self.config_manager.message.opening.enabled:
-            if self.config_manager.admin.debug_mode:
-                self.logger.debug(f"开场语未发送，配置已关闭: {link}")
-            return False
         msg_text = str(content or "").strip()
         if not msg_text:
             if self.config_manager.admin.debug_mode:
@@ -976,9 +1017,10 @@ class VideoParserPlugin(Star):
         sender = self.message_sender
         prefer_local_images = bool(cfg.download.shared_image_dir and event.get_platform_name() == "aiocqhttp")
         settings = cfg.message.text_metadata
-        if (not zip_requested and getattr(settings, "render_to_image", False)
+        has_cards = any(item.get("_platform_card") for item in metadata_list)
+        if (not zip_requested and (has_cards or getattr(settings, "render_to_image", False))
                 and (getattr(settings, "original_keyword", "") or
-                     (settings.render_layout == "分享卡" and settings.link_keyword)) and cfg.download.cache_dir):
+                     ((has_cards or settings.render_layout == "分享卡") and settings.link_keyword)) and cfg.download.cache_dir):
             sender = MessageSender(
                 OriginalImages(cfg.download.cache_dir, self._original_scope(event)),
                 shared_images=self.message_sender.shared_images,
@@ -1010,12 +1052,20 @@ class VideoParserPlugin(Star):
                 for metadata in metadata_list
             )
             if should_process_rich_media:
-                async def process_single(metadata: Dict[str, Any]):
+                async def process_single(metadata: MediaMetadata) -> MediaMetadata:
                     if metadata.get("error") or not metadata.get(
                         "_enable_rich_media", True
                     ):
                         return metadata
                     try:
+                        card = metadata.get("_platform_card")
+                        if card:
+                            # 仅卡片仍使用封面和正文配图，无须下载未勾选的视频、音频或独立截图。
+                            platform = cfg.parser_output.platform_for_metadata(metadata)
+                            if platform not in cfg.parser_output.card_original_videos:
+                                metadata["video_urls"] = []
+                            if platform not in cfg.parser_output.card_audio:
+                                metadata["audio_urls"] = []
                         return await self.download_manager.process_metadata(
                             session,
                             metadata,
@@ -1023,10 +1073,15 @@ class VideoParserPlugin(Star):
                             on_sendable_media=(
                                 send_opening_once if zip_requested else None
                             ),
-                            video_cover_only=(False if zip_requested else None),
+                            video_cover_only=False if zip_requested or card else cfg.message.media_display.video_cover_only,
+                            readme_paginate=cfg.message.text_metadata.render_paginate,
                             keep_original_images=bool(
-                                sender.originals and settings.original_keyword and metadata.get("_enable_text_metadata", True) and (
-                                    settings.render_layout == "分享卡" or metadata.get("content_blocks")
+                                not zip_requested and (
+                                    metadata.get("_send_original_images") or (
+                                        sender.originals and settings.original_keyword
+                                        and metadata.get("_render_to_image", settings.render_to_image)
+                                        and (card or settings.render_layout == "分享卡" or metadata.get("content_blocks"))
+                                    )
                                 )
                             ),
                         )
@@ -1104,7 +1159,8 @@ class VideoParserPlugin(Star):
                 True,
                 True,
                 audio_send_mode=cfg.message.media_display.audio_send_mode,
-                interleave_images=(cfg.message.media_display.interleave_images or settings.render_to_image),
+                interleave_images=cfg.message.media_display.interleave_images,
+                render_to_image=settings.render_to_image,
             )
 
             translation_nodes = await self._build_translation_nodes_after_task(
@@ -1143,6 +1199,9 @@ class VideoParserPlugin(Star):
                 processed_metadata_list, session, sender, prefer_local_images,
             )
             relay_registered = relay_registered or rendered_registered
+            if not any(build_result.all_link_nodes) and not text_metadata_images and not any(translation_nodes):
+                await event.send(event.plain_result("当前输出组合没有可发送的内容，请检查卡片字段和媒体选项。"))
+                return
             aggregatable_nodes = [
                 meta["link_nodes"]
                 for meta in build_result.link_metadata
@@ -1282,7 +1341,10 @@ class VideoParserPlugin(Star):
         target = f"群:{group}" if group else event.unified_msg_origin
         return f"{event.get_platform_id()}:{event.get_self_id()}:{target}"
 
-    async def _send_quoted_originals(self, event: AstrMessageEvent, reply: Reply, cfg, *, links: bool = False) -> bool:
+    async def _send_quoted_originals(
+        self, event: AstrMessageEvent, reply: Reply, cfg: ConfigManager, *,
+        parsers: Optional[ParserManager] = None, links: bool = False
+    ) -> bool:
         """查找当前会话中被引用结果的原图或正文链接。"""
         if not cfg.download.cache_dir:
             return False
@@ -1310,10 +1372,10 @@ class VideoParserPlugin(Star):
                     max(Config.FILE_SEND_GRACE_SECONDS, cfg.relay.file_token_ttl if cfg.relay.enabled else 0),
                 )
             if not files:
-                if not cfg.message.text_metadata.render_to_image or author not in ("", "0", own_id):
+                if not (cfg.message.text_metadata.render_to_image or cfg.parser_output.card_platforms) or author not in ("", "0", own_id):
                     return False
                 if (cfg.trigger.reply_trigger and cfg.trigger.has_keyword(event.message_str or "")
-                        and author in ("", "0") and self._try_extract_reply_links(event)[0]):
+                        and author in ("", "0") and parsers and self._try_extract_reply_links(event, parsers)[0]):
                     return False
                 kind = "正文链接" if links else "原图"
                 await event.send(event.plain_result(f"这条引用没有可取回的{kind}，或{kind}缓存已过期。"))
@@ -1383,7 +1445,6 @@ class VideoParserPlugin(Star):
     @filter.event_message_type(EventMessageType.ALL)
     async def auto_parse(self, event: AstrMessageEvent):
         self._start_expired_cache_cleanup()
-        cfg = self.config_manager
         self.admin_cookie_assist.try_update_admin_origin(event)
 
         is_private = event.is_private_chat()
@@ -1394,8 +1455,21 @@ class VideoParserPlugin(Star):
         if self_id and str(sender_id or "").strip() == self_id:
             return
 
-        if not cfg.permission.check(is_private, sender_id, group_id):
+        if not self.config_manager.permission.check(is_private, sender_id, group_id):
             return
+
+        key = ""
+        if group_id:
+            key = group_key(event.get_platform_id(), str(group_id))
+            group = getattr(event.message_obj, "group", None)
+            name = str(getattr(group, "group_name", "") or "").strip()[:128]
+            if name or key not in self.settings.seen:
+                self.settings.seen[key] = name
+        scope = self.settings.resolve(key)
+        cfg = scope.config
+        parsers = scope.parsers
+        bilibili = self.settings.bilibili_parser
+        auth_runtime = bilibili.get_auth_runtime() if bilibili else None
 
         original_message_text = event.message_str or ""
         parse_text = original_message_text
@@ -1413,9 +1487,12 @@ class VideoParserPlugin(Star):
                 await self._handle_clean_cache(event)
             return
 
-        if await self.admin_cookie_assist.handle_admin_command(
-            event, self.bilibili_auth_runtime
-        ):
+        if await self.admin_cookie_assist.handle_admin_command(event, auth_runtime):
+            return
+
+        if not cfg.trigger.enabled:
+            if is_private:
+                await self.admin_cookie_assist.handle_admin_reply(event, auth_runtime)
             return
 
         original_kw = cfg.message.text_metadata.original_keyword
@@ -1423,7 +1500,9 @@ class VideoParserPlugin(Star):
         command = original_message_text.strip()
         if command and command in (original_kw, link_kw):
             reply = next((node for node in event.get_messages() if isinstance(node, Reply)), None)
-            if reply is not None and await self._send_quoted_originals(event, reply, cfg, links=command == link_kw):
+            if reply is not None and await self._send_quoted_originals(
+                event, reply, cfg, parsers=parsers, links=command == link_kw
+            ):
                 return
 
         if not cfg.parser_output.has_any_output():
@@ -1443,25 +1522,25 @@ class VideoParserPlugin(Star):
         )
         card_title_matched = False
         if zip_requested:
-            links_with_parser, reply_message_id = self._try_extract_reply_links(event)
+            links_with_parser, reply_message_id = self._try_extract_reply_links(event, parsers)
             if reply_message_id:
                 quote_source_message_id = reply_message_id
-            links_with_parser = self._filter_links_by_output(links_with_parser)
+            links_with_parser = self._filter_links_by_output(links_with_parser, cfg)
             if not links_with_parser:
                 await event.send(
                     event.plain_result("请引用包含可解析链接的消息后再发送归档命令。")
                 )
                 return
         else:
-            links_with_parser = self.parser_manager.extract_all_links(parse_text)
+            links_with_parser = parsers.extract_all_links(parse_text)
             found_direct_links = bool(links_with_parser)
             if found_direct_links:
-                links_with_parser = self._filter_links_by_output(links_with_parser)
+                links_with_parser = self._filter_links_by_output(links_with_parser, cfg)
                 if not links_with_parser:
                     return
 
             if not links_with_parser:
-                links_with_parser = await self._try_extract_qqofficial_bilibili_links(event)
+                links_with_parser = await self._try_extract_qqofficial_bilibili_links(event, scope)
                 card_title_matched = bool(links_with_parser)
 
             if not links_with_parser:
@@ -1469,18 +1548,18 @@ class VideoParserPlugin(Star):
                     original_message_text
                 ):
                     links_with_parser, reply_message_id = self._try_extract_reply_links(
-                        event
+                        event, parsers
                     )
                     if reply_message_id:
                         quote_source_message_id = reply_message_id
-                    links_with_parser = self._filter_links_by_output(links_with_parser)
+                    links_with_parser = self._filter_links_by_output(links_with_parser, cfg)
                     if links_with_parser and cfg.admin.debug_mode:
                         self.logger.debug(
                             f"通过回复触发解析，提取到 {len(links_with_parser)} 个链接"
                         )
                 if not links_with_parser:
                     await self.admin_cookie_assist.handle_admin_reply(
-                        event, self.bilibili_auth_runtime
+                        event, auth_runtime
                     )
                     return
 
@@ -1519,11 +1598,11 @@ class VideoParserPlugin(Star):
 
         reaction_task = None
         if cfg.message.reaction.enabled and cfg.message.reaction.emoji_ids:
-            reaction_task = asyncio.create_task(self._send_reaction_emoji(event))
+            reaction_task = asyncio.create_task(self._send_reaction_emoji(event, cfg.message.reaction))
             self._reaction_tasks.add(reaction_task)
             reaction_task.add_done_callback(self._reaction_tasks.discard)
         try:
-            if not zip_requested:
+            if not zip_requested and cfg.message.opening.enabled:
                 for link, _parser in links_with_parser:
                     await self._send_opening_message(
                         event,
@@ -1544,15 +1623,20 @@ class VideoParserPlugin(Star):
             async with aiohttp.ClientSession(
                 timeout=timeout, requote_redirect_url=False
             ) as session:
-                metadata_list = await self.parser_manager.parse_text(
-                    parse_text, session, links_with_parser=links_with_parser
+                limit = (
+                    cfg.bilibili_parser.comment_limit(cfg.bilibili_hot_comment_count)
+                    if cfg.bilibili_parser else nullcontext()
                 )
+                with limit:
+                    metadata_list = await parsers.parse_text(
+                        parse_text, session, links_with_parser=links_with_parser
+                    )
                 if self.parse_record_manager.same_link.enabled:
                     await asyncio.to_thread(
                         self.parse_record_manager.record_metadata_links,
                         metadata_list,
                     )
-                self._trigger_bilibili_cookie_assist_if_needed()
+                self._trigger_bilibili_cookie_assist_if_needed(cfg)
                 if not metadata_list:
                     if cfg.admin.debug_mode:
                         self.logger.debug("解析后未获得任何元数据")
@@ -1561,12 +1645,14 @@ class VideoParserPlugin(Star):
                             event.plain_result("引用消息中的链接未获得可归档解析结果。")
                         )
                     return
-                self._apply_output_flags(metadata_list)
+                self._apply_output_flags(metadata_list, cfg)
                 if zip_requested:
                     # 归档是独立导出能力，不继承聊天展示的仅文本/仅媒体开关。
                     for metadata in metadata_list:
                         metadata["_enable_text_metadata"] = True
                         metadata["_enable_rich_media"] = True
+                        metadata["_platform_card"] = False
+                        metadata["_send_original_images"] = False
                         metadata["_text_metadata_fields"] = {
                             "title": True,
                             "author": True,

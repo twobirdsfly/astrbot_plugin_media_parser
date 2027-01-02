@@ -81,6 +81,8 @@ async def register_files_with_token_service(
     for idx, fp in enumerate(file_paths):
         is_local = idx < len(local_modes) and local_modes[idx] == "local"
         shared_image = prefer_local_images and len(video_modes) <= idx < len(video_modes) + len(image_modes)
+        if metadata.get("_send_original_images"):
+            fp = metadata.get("original_image_paths", {}).get(fp, fp)
         if is_local and not shared_image and fp and os.path.exists(fp):
             file_token_urls.append(
                 await register_file_with_token_service(

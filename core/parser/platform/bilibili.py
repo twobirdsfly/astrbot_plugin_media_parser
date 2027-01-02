@@ -6,12 +6,13 @@ import json
 import re
 import time
 import unicodedata
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
+from contextvars import ContextVar
 from datetime import datetime
 from html import unescape
 from http.cookies import SimpleCookie
 from pathlib import Path
-from typing import AsyncIterator, Optional, Dict, Any, Tuple, List
+from typing import AsyncIterator, Iterator, Optional, Dict, Any, Tuple, List
 from urllib.parse import urlparse, parse_qs, parse_qsl, urlencode
 
 import aiohttp
@@ -219,6 +220,7 @@ class BilibiliParser(BaseVideoParser):
             self.hot_comment_count = max(0, int(hot_comment_count))
         except (TypeError, ValueError):
             self.hot_comment_count = 0
+        self._comment_limit = ContextVar("bilibili_comment_limit", default=self.hot_comment_count)
         self.admin_assist_enabled = bool(admin_assist_enabled)
         self.auth_runtime = BilibiliAuthRuntime(
             enabled=self.cookie_runtime_enabled,
@@ -242,6 +244,19 @@ class BilibiliParser(BaseVideoParser):
             "Origin": "https://www.bilibili.com",
             "Accept-Encoding": "gzip, deflate",
         }
+
+    @contextmanager
+    def comment_limit(self, count: int) -> Iterator[None]:
+        """在本次解析中使用群聊热评上限，保持登录状态和缓存共享。
+
+        Args:
+            count: 当前消息允许的热评条数。
+        """
+        token = self._comment_limit.set(count)
+        try:
+            yield
+        finally:
+            self._comment_limit.reset(token)
 
     def get_auth_runtime(self) -> BilibiliAuthRuntime:
         """返回当前解析器共享的 B 站鉴权运行时对象。"""
@@ -651,7 +666,7 @@ class BilibiliParser(BaseVideoParser):
         cookie_header: str = "",
     ) -> List[Dict[str, Any]]:
         """异步请求并提取热评列表。"""
-        if self.hot_comment_count <= 0:
+        if self._comment_limit.get() <= 0:
             return []
         if not isinstance(oid, int) or oid <= 0:
             return []
@@ -699,7 +714,7 @@ class BilibiliParser(BaseVideoParser):
         comments = [self._normalize_hot_comment_item(item) for item in deduped_items]
         comments = [item for item in comments if item.get("message")]
         comments.sort(key=lambda x: x.get("likes", 0), reverse=True)
-        return comments[: self.hot_comment_count]
+        return comments[: self._comment_limit.get()]
 
     async def _attach_hot_comments_to_result(
         self,
@@ -711,7 +726,7 @@ class BilibiliParser(BaseVideoParser):
         cookie_header: str = "",
     ) -> None:
         """按配置将热评附加到解析结果中。"""
-        if self.hot_comment_count <= 0:
+        if self._comment_limit.get() <= 0:
             return
         if not isinstance(result, dict):
             return
@@ -2474,7 +2489,7 @@ class BilibiliParser(BaseVideoParser):
             raise RuntimeError(f"无法从URL中提取opus ID: {url}")
         comment_oid: Optional[int] = None
         comment_type = 17
-        if enable_hot_comments and self.hot_comment_count > 0:
+        if enable_hot_comments and self._comment_limit.get() > 0:
             try:
                 subject = await self._resolve_opus_comment_subject(
                     session=session,

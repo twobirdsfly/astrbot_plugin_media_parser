@@ -137,8 +137,9 @@ async def build_card_content(
         video_card = bool(blocks)
         if video_card and text_metadata_field_enabled(metadata, "title") and metadata.get("title"):
             blocks.insert(0, f"标题：{metadata['title']}")
-        if not inline:
-            gallery = [path for key, path in pictures.items() if key not in consumed]
+        if not inline or metadata.get("_platform_card"):
+            # 独立分享卡可能不另发原图，保留没有正文位置的配图，避免重复绘制行内图片。
+            gallery = [path for key, path in pictures.items() if key not in consumed and key not in inline]
             if gallery:
                 blocks.append(PictureBlock(tuple(gallery), "gallery"))
             consumed.update(pictures)

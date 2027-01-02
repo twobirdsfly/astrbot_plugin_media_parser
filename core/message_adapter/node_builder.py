@@ -632,7 +632,10 @@ def build_media_nodes(
             and os.path.exists(file_paths[file_idx])
         ):
             try:
-                nodes.append(Image.fromFileSystem(file_paths[file_idx]))
+                path = file_paths[file_idx]
+                if metadata.get("_send_original_images"):
+                    path = metadata.get("original_image_paths", {}).get(path, path)
+                nodes.append(Image.fromFileSystem(path))
                 if image_nodes is not None:
                     image_nodes[image_idx] = nodes[-1]
             except Exception as e:
@@ -834,6 +837,7 @@ def build_all_nodes(
     enable_rich_media: bool = True,
     audio_send_mode: str = "语音",
     interleave_images: bool = False,
+    render_to_image: bool = False,
 ) -> BuildAllNodesResult:
     """构建所有链接的消息节点。
 
@@ -845,6 +849,7 @@ def build_all_nodes(
         enable_rich_media: 是否发送图片、视频和音频。
         audio_send_mode: 音频以语音或原始文件发送。
         interleave_images: 是否按正文块将文字与配图按原文顺序穿插。
+        render_to_image: 未指定平台版式时，是否为绘制卡片而穿插配图。
 
     Returns:
         BuildAllNodesResult 命名元组
@@ -879,7 +884,7 @@ def build_all_nodes(
             enable_text_metadata,
             enable_rich_media,
             audio_send_mode,
-            interleave_images,
+            interleave_images or metadata.get("_render_to_image", render_to_image),
         )
 
         max_video_size = metadata.get("largest_video_size_mb")
@@ -922,7 +927,8 @@ def build_all_nodes(
                     link_temp_files.append(file_path)
                     temp_files.append(file_path)
 
-        if link_nodes:
+        # 仅分享卡且隐藏全部文字时，封面仍需在绘制阶段获取。
+        if link_nodes or (metadata.get("_platform_card") and metadata.get("video_cover_urls")):
             all_link_nodes.append(link_nodes)
             link_metadata.append(
                 LinkBuildMeta(

@@ -72,6 +72,9 @@ class MediaMetadata(TypedDict, total=False):
     content_summary: str
     repository_summary: Dict[str, Any]
     _enable_rich_media: bool
+    _render_to_image: bool
+    _platform_card: bool
+    _send_original_images: bool
     _text_metadata_fields: Dict[str, bool]
     translation_target_language: str
     _translated_fields: Dict[str, str]

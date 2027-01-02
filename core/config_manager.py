@@ -1,5 +1,6 @@
 """配置管理模块，负责默认值处理、类型转换与配置兜底。"""
 
+import copy
 import json
 import math
 import os
@@ -7,6 +8,7 @@ import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+from weakref import WeakValueDictionary
 
 from .logger import logger
 
@@ -181,6 +183,16 @@ def _get_astrbot_plugin_data_dir() -> Optional[str]:
     )
 
 
+def get_group_settings_path() -> Optional[Path]:
+    """定位独立群聊设置文件。
+
+    Returns:
+        宿主持久化文件路径，独立运行时不写入插件目录。
+    """
+    directory = _get_astrbot_plugin_data_dir()
+    return Path(directory) / "group_settings.json" if directory else None
+
+
 def _get_astrbot_plugin_cache_dir() -> str:
     """获取默认媒体缓存目录；非 AstrBot 运行时回退到项目 cache 目录。"""
     prefix = _get_astrbot_plugin_data_dir() or os.getcwd()
@@ -214,6 +226,7 @@ class TriggerConfig:
     auto_parse: bool = True
     keywords: List[str] = field(default_factory=lambda: ["视频解析", "解析视频"])
     reply_trigger: bool = False
+    enabled: bool = True
 
     def has_keyword(self, text: str) -> bool:
         for kw in self.keywords:
@@ -222,6 +235,8 @@ class TriggerConfig:
         return False
 
     def should_parse(self, message_str: str) -> bool:
+        if not self.enabled:
+            return False
         if self.auto_parse:
             return True
         return self.has_keyword(message_str)
@@ -230,6 +245,26 @@ class TriggerConfig:
 @dataclass
 class ParserOutputConfig:
     modes: Dict[str, str] = field(default_factory=dict)
+    card_platforms: set[str] = field(default_factory=set)
+    plain_platforms: set[str] = field(default_factory=set)
+    card_original_images: set[str] = field(default_factory=set)
+    card_original_videos: set[str] = field(default_factory=set)
+    card_audio: set[str] = field(default_factory=set)
+
+    def platform_for_metadata(self, metadata: Dict[str, Any]) -> str:
+        """优先按内容平台查找规则，未识别时沿用解析器的规则。
+
+        Args:
+            metadata: 当前链接的解析结果。
+
+        Returns:
+            平台配置键，未找到时返回空字符串。
+        """
+        for name in ("platform", "parser_name"):
+            key = str(metadata.get(name) or "").strip()
+            if key in self.modes:
+                return key
+        return ""
 
     def has_any_output(self) -> bool:
         """至少有一个解析器会发送文本元数据或富媒体。"""
@@ -260,23 +295,10 @@ class ParserOutputConfig:
 
     def output_for_metadata(self, metadata: Dict[str, Any]) -> Tuple[bool, bool]:
         """按 metadata 的平台名或解析器名返回有效输出开关。"""
-        keys = [
-            str(metadata.get("platform") or "").strip(),
-            str(metadata.get("parser_name") or "").strip(),
-        ]
-        seen = set()
-        for key in keys:
-            if not key or key in seen:
-                continue
-            seen.add(key)
-            if key in self.modes:
-                mode = self.modes[key]
-                if mode == OUTPUT_MODE_VIDEO_OR_POST and any(
-                    metadata.get("video_urls") or []
-                ):
-                    return False, True
-                return self._flags_for_mode(mode)
-        return OUTPUT_MODE_FLAGS[OUTPUT_MODE_ALL]
+        key = self.platform_for_metadata(metadata)
+        if self.modes.get(key) == OUTPUT_MODE_VIDEO_OR_POST and any(metadata.get("video_urls") or []):
+            return False, True
+        return self.output_for_controller(key)
 
 
 @dataclass
@@ -615,6 +637,9 @@ class ConfigManager:
 
     def __init__(self, config: dict):
         self.bilibili_parser = None
+        # 每个插件实例独立持有。消息配置副本复用同一组解析器和平台并发上限。
+        self._parsers = WeakValueDictionary()
+        self._semaphores = {}
         if not isinstance(config, dict):
             logger.warning("插件根配置不是对象，已安全关闭解析并拒绝所有消息")
             config = {
@@ -628,10 +653,24 @@ class ConfigManager:
 
     # ── 内部解析 ────────────────────────────────────────
 
-    def _parse_config(self, config: dict):
-        """解析原始 dict，填充各领域配置分组。"""
+    def with_message_settings(self, config: dict) -> "ConfigManager":
+        """生成独立的触发与消息配置，复用全局权限、下载和鉴权设置。
 
-        # --- trigger ---
+        Args:
+            config: 合并群聊选项后的触发、平台与消息配置。
+
+        Returns:
+            可在一次消息处理期间稳定使用的配置。
+        """
+        result = copy.copy(self)
+        result._parse_message_settings(config)
+        result._check_message_commands()
+        return result
+
+    def _parse_message_settings(self, config: dict) -> None:
+        """解析可以按群聊独立配置的部分。"""
+
+        # ── 解析触发 ────────────────────────────────────────
         trigger_config_valid = "trigger" not in config or isinstance(
             config.get("trigger"), dict
         )
@@ -640,11 +679,13 @@ class ConfigManager:
         else:
             logger.warning("trigger 配置存在但不是对象，已安全关闭全部解析触发")
             trigger_raw = {
+                "enabled": False,
                 "auto_parse": False,
                 "keywords": [],
                 "reply_trigger": False,
             }
         self.trigger = TriggerConfig(
+            enabled=self._parse_bool(trigger_raw.get("enabled", True), True, "trigger.enabled"),
             auto_parse=self._parse_bool(
                 trigger_raw.get("auto_parse", True),
                 True,
@@ -690,7 +731,14 @@ class ConfigManager:
                 modes[key] = OUTPUT_MODE_RICH_ONLY
             else:
                 modes[key] = OUTPUT_MODE_DISABLED
-        self.parser_output = ParserOutputConfig(modes=modes)
+        self.parser_output = ParserOutputConfig(
+            modes=modes,
+            card_platforms=_selection(parsers_raw, "card_platforms") & text,
+            plain_platforms=_selection(parsers_raw, "plain_platforms") & text,
+            card_original_images=_selection(parsers_raw, "card_original_images") & media,
+            card_original_videos=_selection(parsers_raw, "card_original_videos") & media,
+            card_audio=_selection(parsers_raw, "card_audio") & media,
+        )
         self._enable_bilibili = self._parser_enabled("bilibili")
         self._enable_douyin = self._parser_enabled("douyin")
         self._enable_kuaishou = self._parser_enabled("kuaishou")
@@ -909,6 +957,10 @@ class ConfigManager:
         )
         if not self.parser_output.has_any_output():
             logger.warning("所有解析器输出均已关闭，插件将不会触发解析。")
+
+    def _parse_config(self, config: dict) -> None:
+        """解析原始配置，填充各领域配置分组。"""
+        self._parse_message_settings(config)
 
         # --- permissions ---
         permission_config_valid = "permissions" not in config or isinstance(
@@ -1262,8 +1314,12 @@ class ConfigManager:
             logger.warning("B站主动更新 Cookie 指令与清缓存关键词冲突，本次禁用主动更新指令")
             self.bilibili.admin_cookie_update_command = ""
 
+        self._check_message_commands()
+
+    def _check_message_commands(self) -> None:
+        """检查引用命令与管理指令是否冲突。"""
         login = self.bilibili.admin_cookie_update_command
-        reserved = {clean: "清缓存关键词"}
+        reserved = {self.admin.clean_cache_keyword: "清缓存关键词"}
         for owner, field_name, label in (
             (self.message.archive, "command", "引用链接归档命令"),
             (self.message.text_metadata, "original_keyword", "引用取原图关键词"),
@@ -1292,8 +1348,26 @@ class ConfigManager:
             return 0
         return self.message.hot_comments.count
 
-    def create_parsers(self) -> List:
-        """根据配置创建并返回解析器列表。"""
+    def _parser(self, factory, **options):
+        """相同构造参数复用实例，不同参数仍共享该平台的信号量。"""
+        key = (factory, tuple(options.items()))
+        parser = self._parsers.get(key)
+        if parser is None:
+            parser = factory(**options)
+            if hasattr(parser, "semaphore"):
+                parser.semaphore = self._semaphores.setdefault(factory, parser.semaphore)
+            self._parsers[key] = parser
+        return parser
+
+    def create_parsers(self, shared_bilibili: Optional[BilibiliParser] = None) -> List:
+        """根据配置创建平台解析器。
+
+        Args:
+            shared_bilibili: 已有的 B 站解析器，用于复用登录状态和缓存。
+
+        Returns:
+            当前设置下启用的解析器列表。
+        """
         parsers = []
         hot_comment_counts = {
             name: self._effective_hot_comment_count(enabled, name)
@@ -1304,58 +1378,64 @@ class ConfigManager:
 
         def fetch_avatar(platform: str) -> bool:
             settings = self.message.text_metadata
-            return (settings.render_to_image and settings.render_layout == "分享卡" and settings.show_author
-                    and self.parser_output.output_for_controller(platform)[0])
+            output = self.parser_output
+            share = (platform in output.card_platforms or
+                     (platform not in output.plain_platforms and settings.render_to_image
+                      and settings.render_layout == "分享卡"))
+            return share and settings.show_author and output.output_for_controller(platform)[0]
 
         def summarize(platform: str) -> bool:
             return (self.translation.repository_summary and platform not in self.translation.summary_exclusions
                     and platform + ".repo" not in self.translation.summary_exclusions and self.message.text_metadata.show_summary
                     and self.parser_output.output_for_controller(platform)[0])
 
+        self.bilibili_parser = None
+        self.bilibili_hot_comment_count = hot_comment_counts["bilibili"]
         if self._enable_bilibili:
-            self.bilibili_parser = BilibiliParser(
+            self.bilibili_parser = shared_bilibili or BilibiliParser(
                 cookie_runtime_enabled=self.bilibili.cookie_runtime_enabled,
                 configured_cookie=self.bilibili.cookie,
                 max_quality=self.bilibili.max_quality,
                 admin_assist_enabled=self.bilibili.enable_admin_assist,
                 credential_path=self.bilibili.cookie_runtime_file,
-                hot_comment_count=hot_comment_counts["bilibili"],
+                hot_comment_count=self.bilibili_hot_comment_count,
             )
             parsers.append(self.bilibili_parser)
         if self._enable_douyin:
             parsers.append(
-                DouyinParser(
+                self._parser(
+                    DouyinParser,
                     hot_comment_count=hot_comment_counts["douyin"],
                     send_standalone_music=self.message.media_display.send_douyin_music,
                 )
             )
         if self._enable_kuaishou:
-            parsers.append(KuaishouParser())
+            parsers.append(self._parser(KuaishouParser))
         if self._enable_acfun:
             parsers.append(
-                AcfunParser(hot_comment_count=hot_comment_counts["acfun"])
+                self._parser(AcfunParser, hot_comment_count=hot_comment_counts["acfun"])
             )
         if self._enable_hongguo:
-            parsers.append(HongguoParser(hot_comment_count=hot_comment_counts["hongguo"]))
+            parsers.append(self._parser(HongguoParser, hot_comment_count=hot_comment_counts["hongguo"]))
         if self._enable_netease:
             parsers.append(
-                NeteaseParser(hot_comment_count=hot_comment_counts["netease"], fetch_avatar=fetch_avatar("netease"))
+                self._parser(NeteaseParser, hot_comment_count=hot_comment_counts["netease"], fetch_avatar=fetch_avatar("netease"))
             )
         if self._enable_ximalaya:
             parsers.append(
-                XimalayaParser(hot_comment_count=hot_comment_counts["ximalaya"], fetch_avatar=fetch_avatar("ximalaya"))
+                self._parser(XimalayaParser, hot_comment_count=hot_comment_counts["ximalaya"], fetch_avatar=fetch_avatar("ximalaya"))
             )
         if self._enable_weibo:
             parsers.append(
-                WeiboParser(hot_comment_count=hot_comment_counts["weibo"])
+                self._parser(WeiboParser, hot_comment_count=hot_comment_counts["weibo"])
             )
         if self._enable_xiaohongshu:
             parsers.append(
-                XiaohongshuParser(hot_comment_count=hot_comment_counts["xiaohongshu"])
+                self._parser(XiaohongshuParser, hot_comment_count=hot_comment_counts["xiaohongshu"])
             )
         if self._enable_xianyu:
             parsers.append(
-                XianyuParser(hot_comment_count=hot_comment_counts["xianyu"])
+                self._parser(XianyuParser, hot_comment_count=hot_comment_counts["xianyu"])
             )
         if self._enable_toutiao:
             _, toutiao_rich_enabled = self.parser_output.output_for_controller(
@@ -1363,18 +1443,20 @@ class ConfigManager:
             )
             if toutiao_rich_enabled and self.download.cache_dir_available:
                 parsers.append(
-                    ToutiaoParser(hot_comment_count=hot_comment_counts["toutiao"])
+                    self._parser(ToutiaoParser, hot_comment_count=hot_comment_counts["toutiao"])
                 )
             else:
                 parsers.append(
-                    ToutiaoParser(
+                    self._parser(
+                        ToutiaoParser,
                         article_image_refreshes=1,
                         hot_comment_count=hot_comment_counts["toutiao"],
                     )
                 )
         if self._enable_xiaoheihe:
             parsers.append(
-                XiaoheiheParser(
+                self._parser(
+                    XiaoheiheParser,
                     use_video_proxy=self.proxy.xiaoheihe_use_video_proxy,
                     proxy_url=proxy_addr,
                     hot_comment_count=hot_comment_counts["xiaoheihe"],
@@ -1382,59 +1464,61 @@ class ConfigManager:
             )
         if self._enable_xueqiu:
             parsers.append(
-                XueqiuParser(hot_comment_count=hot_comment_counts["xueqiu"])
+                self._parser(XueqiuParser, hot_comment_count=hot_comment_counts["xueqiu"])
             )
         if self._enable_coolapk:
             parsers.append(
-                CoolapkParser(hot_comment_count=hot_comment_counts["coolapk"])
+                self._parser(CoolapkParser, hot_comment_count=hot_comment_counts["coolapk"])
             )
         if self._enable_wechat:
             parsers.append(
-                WechatParser(
+                self._parser(
+                    WechatParser,
                     yuanbao_cookie=self.wechat.yuanbao_cookie,
                 )
             )
         if self._enable_zhihu:
             parsers.append(
-                ZhihuParser(hot_comment_count=hot_comment_counts["zhihu"])
+                self._parser(ZhihuParser, hot_comment_count=hot_comment_counts["zhihu"])
             )
         if self._enable_tieba:
             parsers.append(
-                TiebaParser(hot_comment_count=hot_comment_counts["tieba"])
+                self._parser(TiebaParser, hot_comment_count=hot_comment_counts["tieba"])
             )
         if self._enable_nga:
             parsers.append(
-                NgaParser(hot_comment_count=hot_comment_counts["nga"])
+                self._parser(NgaParser, hot_comment_count=hot_comment_counts["nga"])
             )
         if self._enable_hupu:
             parsers.append(
-                HupuParser(hot_comment_count=hot_comment_counts["hupu"])
+                self._parser(HupuParser, hot_comment_count=hot_comment_counts["hupu"])
             )
         if self._enable_douban:
             parsers.append(
-                DoubanParser(hot_comment_count=hot_comment_counts["douban"])
+                self._parser(DoubanParser, hot_comment_count=hot_comment_counts["douban"])
             )
         if self._enable_v2ex:
             parsers.append(
-                V2exParser(hot_comment_count=hot_comment_counts["v2ex"])
+                self._parser(V2exParser, hot_comment_count=hot_comment_counts["v2ex"])
             )
         if self._enable_juejin:
             parsers.append(
-                JuejinParser(hot_comment_count=hot_comment_counts["juejin"])
+                self._parser(JuejinParser, hot_comment_count=hot_comment_counts["juejin"])
             )
         if self._enable_csdn:
             parsers.append(
-                CsdnParser(hot_comment_count=hot_comment_counts["csdn"])
+                self._parser(CsdnParser, hot_comment_count=hot_comment_counts["csdn"])
             )
         if self._enable_cnblogs:
-            parsers.append(CnblogsParser(fetch_avatar=fetch_avatar("cnblogs")))
+            parsers.append(self._parser(CnblogsParser, fetch_avatar=fetch_avatar("cnblogs")))
         if self._enable_gitee:
             parsers.append(
-                GiteeParser(hot_comment_count=hot_comment_counts["gitee"], repository_summary=summarize("gitee"))
+                self._parser(GiteeParser, hot_comment_count=hot_comment_counts["gitee"], repository_summary=summarize("gitee"))
             )
         if self._enable_tiktok:
             parsers.append(
-                TikTokParser(
+                self._parser(
+                    TikTokParser,
                     use_proxy=self.proxy.tiktok_use_proxy,
                     proxy_url=proxy_addr,
                     hot_comment_count=hot_comment_counts["tiktok"],
@@ -1442,7 +1526,8 @@ class ConfigManager:
             )
         if self._enable_youtube:
             parsers.append(
-                YoutubeParser(
+                self._parser(
+                    YoutubeParser,
                     use_proxy=self.proxy.youtube_use_proxy,
                     proxy_url=proxy_addr,
                     hot_comment_count=hot_comment_counts["youtube"],
@@ -1450,7 +1535,8 @@ class ConfigManager:
             )
         if self._enable_steam:
             parsers.append(
-                SteamParser(
+                self._parser(
+                    SteamParser,
                     use_xiaoheihe=self.steam.use_xiaoheihe,
                     use_parse_proxy=self.proxy.steam_use_parse_proxy,
                     use_image_proxy=self.proxy.steam_use_image_proxy,
@@ -1462,7 +1548,8 @@ class ConfigManager:
             )
         if self._enable_twitter:
             parsers.append(
-                TwitterParser(
+                self._parser(
+                    TwitterParser,
                     use_parse_proxy=self.proxy.twitter_use_parse_proxy,
                     use_image_proxy=self.proxy.twitter_use_image_proxy,
                     use_video_proxy=self.proxy.twitter_use_video_proxy,
@@ -1472,7 +1559,8 @@ class ConfigManager:
             )
         if self._enable_pixiv:
             parsers.append(
-                PixivParser(
+                self._parser(
+                    PixivParser,
                     cookie=self.pixiv.cookie,
                     proxy=proxy_addr if self.proxy.pixiv_use_proxy else None,
                     hot_comment_count=hot_comment_counts["pixiv"],
@@ -1481,7 +1569,8 @@ class ConfigManager:
             )
         if self._enable_github:
             parsers.append(
-                GitHubParser(
+                self._parser(
+                    GitHubParser,
                     proxy_url=proxy_addr if self.proxy.github_use_proxy else None,
                     hot_comment_count=hot_comment_counts["github"],
                     repository_summary=summarize("github"),
@@ -1489,7 +1578,7 @@ class ConfigManager:
             )
         if self._enable_gitlab:
             parsers.append(
-                GitLabParser(hot_comment_count=hot_comment_counts["gitlab"], repository_summary=summarize("gitlab"))
+                self._parser(GitLabParser, hot_comment_count=hot_comment_counts["gitlab"], repository_summary=summarize("gitlab"))
             )
         return parsers
 
@@ -1597,6 +1686,17 @@ class ConfigManager:
             except OSError:
                 backup.unlink(missing_ok=True)
                 raise
+        cls.write_config_file(path, config)
+
+    @staticmethod
+    def write_config_file(path: Path, config: dict) -> None:
+        """在目标目录内原子替换配置。
+
+        Args:
+            path: 持久化文件路径。
+            config: 已验证的配置内容。
+        """
+        path.parent.mkdir(parents=True, exist_ok=True)
         stream = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
         temporary = Path(stream.name)
         try:

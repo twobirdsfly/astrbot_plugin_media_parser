@@ -4,3 +4,9 @@ version: 1.17.5
 astrbot_version: ">=4,<5"
 author: drdon1234
 repo: https://github.com/drdon1234/astrbot_plugin_media_parser
+views:
+  - name: settings
+    target: plugin_page
+    title: 媒体解析设置
+    description: 设置全局解析规则或为不同群聊单独调整触发方式与消息输出
+    icon: logo.png

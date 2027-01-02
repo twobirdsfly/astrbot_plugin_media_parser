@@ -579,8 +579,12 @@ class DownloadManager:
         metadata: MediaMetadata,
         media_id: str,
         on_sendable_media: Optional[Callable[[], Awaitable[None]]] = None,
+        paginate: Optional[bool] = None,
     ) -> None:
         """将 README 截图插入图片区，保持后续音频的文件索引一致。"""
+        # README 截图是独立图片，不属于卡片内的配图。
+        if metadata.get("_platform_card") and not metadata.get("_send_original_images"):
+            return
         readme_url = metadata.get("readme_url")
         if not readme_url or metadata.get("_enable_rich_media") is False:
             return
@@ -601,7 +605,7 @@ class DownloadManager:
                         readme_url,
                         metadata.get("readme_selector", ""),
                         os.path.join(self.cache_dir, media_id, "readme.png"),
-                        paginate=self.readme_paginate,
+                        paginate=self.readme_paginate if paginate is None else paginate,
                         proxy_url=metadata.get("proxy_url") or "",
                     )
 
@@ -641,6 +645,7 @@ class DownloadManager:
         *,
         video_cover_only: Optional[bool] = None,
         keep_original_images: bool = False,
+        readme_paginate: Optional[bool] = None,
     ) -> MediaMetadata:
         """处理元数据，回填媒体模式、本地文件、大小和跳过原因。"""
         if self._shutting_down or not metadata:
@@ -986,7 +991,7 @@ class DownloadManager:
         metadata["audio_status_codes"] = audio_status_codes
         metadata["audio_skip_reasons"] = audio_skip_reasons
         metadata["audio_size_limit_flags"] = audio_size_limit_flags
-        await self._process_readme(metadata, media_id, on_sendable_media)
+        await self._process_readme(metadata, media_id, on_sendable_media, readme_paginate)
         refresh_media_state(metadata)
 
         has_valid_media = metadata["has_valid_media"]

@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>媒体解析设置</title>
+  <link rel="icon" href="./logo.png">
+  <link rel="stylesheet" href="./style.css">
+  <script src="/api/plugin/page/bridge-sdk.js"></script>
+  <script defer src="./settings.js"></script>
+</head>
+<body>
+  <button id="shade" hidden aria-label="关闭侧栏"></button>
+  <aside id="sidebar" aria-label="配置范围">
+    <div class="brand"><img src="./mark.svg" alt="">媒体解析<button id="close-menu" class="icon mobile" aria-label="关闭群聊列表" data-icon="close"></button></div>
+    <button id="global" class="scope selected"><span data-icon="globe"></span>全局设置<span data-icon="right"></span></button>
+    <div class="list-heading">
+      <h2>群聊 <span id="count"></span></h2>
+      <button class="icon" id="add" aria-label="添加群聊" title="添加群聊" data-icon="plus"></button>
+    </div>
+    <label class="search"><span data-icon="search"></span><input type="search" id="search" placeholder="搜索群名、群号或实例" aria-label="搜索群聊"></label>
+    <label class="filter"><input type="checkbox" id="custom-only">只看独立设置</label>
+    <nav id="groups" aria-label="群聊列表"></nav>
+    <p id="discovery" hidden></p>
+    <button id="refresh" class="soft"><span data-icon="refresh"></span>刷新群聊</button>
+  </aside>
+  <main>
+    <div id="loading" role="status">正在读取媒体解析设置…</div>
+    <div id="editor" hidden>
+      <header>
+        <div class="mobile-bar">
+          <button id="menu" aria-controls="sidebar" aria-expanded="false" data-icon="menu">切换群聊</button>
+          <button id="show-preview" data-icon="eye">消息预览</button>
+        </div>
+        <div class="top">
+          <div class="intro"><h1 id="title"></h1><p id="description"></p></div>
+          <div class="actions">
+            <button id="undo" class="icon" aria-label="撤销本次修改" title="撤销本次修改" data-icon="undo" hidden></button>
+            <button id="copy" class="soft" data-icon="copy" hidden>应用到其他群</button>
+            <button id="save" class="primary"><span id="save-text">保存设置</span></button>
+          </div>
+        </div>
+        <div id="tabs" aria-label="设置分类"></div>
+      </header>
+      <div id="error" role="alert" hidden></div>
+      <div class="workspace">
+        <div id="panel"></div>
+        <div id="preview-home">
+          <section id="preview" aria-label="消息预览">
+            <div class="preview-heading"><h2>消息预览</h2><button id="close-preview" class="icon mobile" aria-label="关闭预览" data-icon="close"></button></div>
+            <div class="sample"><select id="sample-platform" aria-label="预览平台"></select><select id="sample-type" aria-label="示例类型"></select></div>
+            <div id="example"></div>
+            <p class="caption">示意内容，实际结果取决于原帖和消息平台。</p>
+            <details id="try"><summary>测试一条消息</summary>
+              <textarea id="test-message" maxlength="2000" aria-label="测试消息" placeholder="粘贴分享文本，或输入关键词和链接"></textarea>
+              <button class="soft" id="check">检查触发规则</button>
+              <p id="verdict" role="status">只在插件内检查链接和触发条件，不访问原站或发送消息。</p>
+            </details>
+            <details><summary>全局限制与服务</summary><div id="limits"></div></details>
+          </section>
+        </div>
+      </div>
+    </div>
+  </main>
+  <dialog id="output" aria-labelledby="output-title">
+    <form id="output-form">
+      <h2 id="output-title"></h2>
+      <p id="output-note"></p>
+      <div id="formats" aria-label="正文样式"></div>
+      <div id="attachments">
+        <label id="rich-option"><input type="checkbox" id="rich">发送媒体</label>
+        <div id="card-options">
+          <h3>在分享卡后另发</h3>
+          <div class="checks">
+            <label><input type="checkbox" id="card_original_images">原图</label>
+            <label><input type="checkbox" id="card_original_videos">原视频</label>
+            <label><input type="checkbox" id="card_audio">音频</label>
+          </div>
+          <p id="card-hint"></p>
+        </div>
+        <label id="direct-option"><input type="checkbox" id="direct">视频帖跳过正文，直接发媒体</label>
+      </div>
+      <p id="composition" role="status"></p>
+      <div class="actions"><button type="button" id="cancel-output" class="soft">取消</button><button class="primary">应用到草稿</button></div>
+    </form>
+  </dialog>
+  <dialog id="preview-modal"></dialog>
+  <dialog id="add-dialog" aria-labelledby="dialog-title">
+    <form id="new-group">
+      <h2 id="dialog-title">添加群聊</h2>
+      <p>按机器人实例和群号区分，保存独立设置后保留。</p>
+      <label>平台实例 ID<input id="platform" list="platform-list" required maxlength="128" placeholder="选择或输入实例 ID" pattern="[^:!]+"></label>
+      <datalist id="platform-list"></datalist>
+      <label>群号或群聊 ID<input id="group-id" required maxlength="256" placeholder="输入群聊 ID"></label>
+      <label>群聊备注（选填）<input id="group-name" maxlength="128" placeholder="仅在设置页显示"></label>
+      <div class="actions"><button type="button" class="soft" id="cancel-add">取消</button><button class="primary">进入设置</button></div>
+    </form>
+  </dialog>
+  <dialog id="confirm" aria-labelledby="confirm-title">
+    <form method="dialog">
+      <h2 id="confirm-title"></h2><p id="confirm-body"></p><div id="details"></div>
+      <div class="actions"><button class="soft" value="cancel" autofocus>取消</button><button id="proceed" class="primary" value="ok"></button></div>
+    </form>
+  </dialog>
+  <dialog id="batch" aria-labelledby="batch-title">
+    <h2 id="batch-title">应用到其他群</h2>
+    <p id="batch-description"></p>
+    <div id="batch-options"></div>
+    <label class="search"><span data-icon="search"></span><input type="search" id="target-filter" placeholder="搜索目标群聊" aria-label="搜索目标群聊"></label>
+    <div id="targets"></div><p id="batch-status" role="status"></p>
+    <div class="actions"><button class="soft" id="cancel-batch">取消</button><button id="apply" class="primary">核对修改</button></div>
+  </dialog>
+  <div id="toast" role="status" hidden></div>
+</body>
+</html>
