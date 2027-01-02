@@ -11,7 +11,7 @@
 [![License](https://img.shields.io/badge/License-AGPLv3-blue.svg)](https://www.gnu.org/licenses/agpl-3.0.html)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-blue.svg)](https://www.python.org/)
 [![AstrBot](https://img.shields.io/badge/AstrBot-Plugin-orange.svg)](https://github.com/AstrBotDevs/AstrBot)
-[![Version](https://img.shields.io/badge/Version-v1.17.5-green.svg)](https://github.com/drdon1234/astrbot_plugin_media_parser/releases)
+[![Version](https://img.shields.io/badge/Version-v2.0.0-green.svg)](https://github.com/drdon1234/astrbot_plugin_media_parser/releases)
 
 [快速开始](#quick-start) · [支持平台](#platforms) · [默认行为](#defaults) · [常用配置](#settings) · [卡片效果](#card-examples) · [高级功能](#advanced)
 
@@ -61,7 +61,7 @@ Docker 部署需留意媒体缓存目录。AstrBot 与协议端分开运行时�
 | 卡片主题 | 玫瑰便签 | 另有雾灰简约、深蓝磨砂、浅棕细纹纸 |
 | 卡片字体 | 思源宋体 | 另有思源黑体、霞鹜文楷 |
 | 正文、热评与翻译分区渲染 | 关闭 | 默认合并到同一张卡片 |
-| 长图自动分页 | 关闭 | 开启后超过 1800 像素时分页 |
+| 长图自动分页 | 关闭 | 开启后超过 1800 像素时分页。关闭时优先发送整张长图，文本图片超过单页上限仍会分页 |
 
 <a id="settings"></a>
 
