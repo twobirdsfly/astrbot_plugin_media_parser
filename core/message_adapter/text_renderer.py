@@ -98,6 +98,7 @@ class _TextLine:
     tree_folder: bool = False
     trailing: str = ""
     baseline_offset: int = 0
+    paragraph_gap: bool = False
 
 
 async def render_text_metadata_images(
@@ -256,7 +257,7 @@ def _paginate_lines(lines: List[_TextLine], capacity: int) -> List[List[_TextLin
     for index, line in enumerate(lines):
         required = line.height
         following = index
-        while lines[following].keep_with_next and following + 1 < len(lines):
+        while required <= capacity and lines[following].keep_with_next and following + 1 < len(lines):
             following += 1
             required += lines[following].height
         # 特别长的标题允许逐行跨页；最后一行仍与下一条内容同行分页。
@@ -556,26 +557,33 @@ def _render_text_metadata_image_sync(
             last.keep_with_next = True
             lines.append(_TextLine("", "separator", meta_size, keep_with_next=True))
             lines.extend(hint_lines)
-    if blocks and not max_height:
-        # 图文长图超过单页硬限制时分页，避免因一张超长图退回逐段发送原图。
+    if not max_height:
+        # 纯文字和图文共用单页硬限制，关闭常规分页时仍可拆成长图。
         limit = min(MAX_RENDER_HEIGHT, MAX_RENDER_PAGE_PIXELS // width)
         if body_top + sum(line.height for line in lines) + bottom_padding + margin > limit:
             max_height = limit
             capacity = limit - body_top - bottom_padding - footer_height - margin
-    pages = _paginate_lines(lines, capacity) if max_height > 0 else [lines]
-    if len(pages) == 1:
-        footer_height = 0
-    heights = [
-        body_top + sum(line.height for line in page) + bottom_padding + footer_height + margin
-        for page in pages
-    ]
     height_limit = min(max_height, MAX_RENDER_HEIGHT) if max_height > 0 else MAX_RENDER_HEIGHT
-    if (
-        len(pages) > MAX_RENDER_PAGES
-        or any(height > height_limit or width * height > MAX_RENDER_PAGE_PIXELS for height in heights)
-        or width * sum(heights) > MAX_RENDER_TOTAL_PIXELS
-    ):
-        raise ValueError("文本图片超出高度、页数或像素预算上限，请使用原文本")
+    while True:
+        pages = _paginate_lines(lines, capacity) if max_height > 0 else [lines]
+        page_footer = footer_height if len(pages) > 1 else 0
+        heights = [
+            body_top + sum(line.height for line in page) + bottom_padding + page_footer + margin
+            for page in pages
+        ]
+        if (
+            len(pages) <= MAX_RENDER_PAGES
+            and all(height <= height_limit and width * height <= MAX_RENDER_PAGE_PIXELS for height in heights)
+            and width * sum(heights) <= MAX_RENDER_TOTAL_PIXELS
+        ):
+            break
+
+        # 长文可能含数百处段间空行。只压缩段间留白，复用已测量的正文和配图。
+        gaps = [line for line in lines if line.paragraph_gap and line.height > 0]
+        if not gaps:
+            raise ValueError("文本图片超出高度、页数或像素预算上限，请使用原文本")
+        for gap in gaps:
+            gap.height //= 2
 
     output.parent.mkdir(parents=True, exist_ok=True)
     written: List[str] = []
@@ -583,7 +591,7 @@ def _render_text_metadata_image_sync(
     try:
         for page_index, page_lines in enumerate(pages, start=1):
             height = heights[page_index - 1]
-            card_bottom = height - footer_height - margin
+            card_bottom = height - page_footer - margin
             page_path = _page_path(output, page_index, len(pages))
             with Image.new("RGB", (width, height), palette["background"]) as image:
                 draw = ImageDraw.Draw(image)
@@ -1182,6 +1190,7 @@ def _layout_text(
                 lines.append(_TextLine(
                     "", "blank", round(body_height * paragraph_spacing),
                     keep_with_next=lines[-1].keep_with_next,
+                    paragraph_gap=True,
                 ))
             continue
         if not fence and value == TEXT_SECTION_SEPARATOR:
